@@ -16,7 +16,7 @@ using Map=System.Collections.Generic.Dictionary<string,object>;
 [assembly: System.Reflection.AssemblyInformationalVersion(Adobe.Version)]
 
 partial class Adobe {
-    internal const string Version="2.3.0";
+    internal const string Version="2.3.1";
     const string Help="Adobe CLI "+Version+@" · Windows
   adobe doctor                        检查应用与命令路径
   adobe cc list | versions | status | plugins | doctor
@@ -43,6 +43,8 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
     static int ConfiguredHostRetries=HostDefaultRetries,ConfiguredHostRetryDelayMs=HostDefaultRetryDelayMs;
     const string RetryableKey="AdobeCLI.Retryable",RetryDeliveredKey="AdobeCLI.Delivered",RetryReasonKey="AdobeCLI.RetryReason";
     const string RetryAttemptsKey="AdobeCLI.Attempts",RetryExhaustedKey="AdobeCLI.RetryExhausted",RetryStagingKey="AdobeCLI.Staging";
+    const string RetryDialogsKey="AdobeCLI.DialogsDismissed";
+    static int PsExportDialogsDismissed=0;
     // 宿主路径统一经 CcCatalog 发现，避免升级年份后仍指向旧安装目录。
     static string InstalledApp(string id){
         var app=CcApps().FirstOrDefault(a=>a.Id==id);
@@ -86,6 +88,57 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
     static void HostDiscardStaging(string staging){
         if(String.IsNullOrEmpty(staging))return;
         try{if(File.Exists(staging))File.Delete(staging);}catch(IOException){}catch(UnauthorizedAccessException){}
+    }
+    delegate bool PsWindowEnum(IntPtr hwnd,IntPtr state);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool EnumWindows(PsWindowEnum callback,IntPtr state);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool EnumChildWindows(IntPtr parent,PsWindowEnum callback,IntPtr state);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint processId);
+    [System.Runtime.InteropServices.DllImport("user32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern int GetWindowText(IntPtr hwnd,StringBuilder text,int capacity);
+    [System.Runtime.InteropServices.DllImport("user32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern int GetClassName(IntPtr hwnd,StringBuilder text,int capacity);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool IsWindowVisible(IntPtr hwnd);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool PostMessage(IntPtr hwnd,uint message,IntPtr wParam,IntPtr lParam);
+
+    // Photoshop 保存失败时可能先显示原生模态提示，ExtendScript 在提示关闭前不会返回。
+    // 只点击消息正文明确包含本次唯一暂存文件前缀的 PSDialogBox 的确认按钮，不关闭其他对话框。
+    static bool TryDismissPsExportError(string staging){
+        const string prefix=".adobecli-export-";
+        string name=Path.GetFileName(staging??"");
+        if(!name.StartsWith(prefix,StringComparison.OrdinalIgnoreCase)||name.Length<prefix.Length+8)return false;
+        string token=name.Substring(0,prefix.Length+8);
+        var pids=new HashSet<uint>();
+        foreach(var process in Process.GetProcessesByName("Photoshop"))using(process){try{pids.Add((uint)process.Id);}catch(InvalidOperationException){}}
+        if(pids.Count==0)return false;
+        bool dismissed=false;
+        EnumWindows(delegate(IntPtr hwnd,IntPtr state){
+            uint pid;GetWindowThreadProcessId(hwnd,out pid);
+            if(!pids.Contains(pid)||!IsWindowVisible(hwnd)||!IsWindowEnabled(hwnd))return true;
+            var cls=new StringBuilder(128);
+            if(GetClassName(hwnd,cls,cls.Capacity)<=0||cls.ToString()!="PSDialogBox")return true;
+            var text=new StringBuilder();
+            IntPtr button=IntPtr.Zero;
+            EnumChildWindows(hwnd,delegate(IntPtr child,IntPtr unused){
+                var caption=new StringBuilder(4096);
+                var childClass=new StringBuilder(128);
+                if(GetWindowText(child,caption,caption.Capacity)>0){
+                    string value=caption.ToString();
+                    if(GetClassName(child,childClass,childClass.Capacity)>0&&childClass.ToString()=="Static")text.AppendLine(value);
+                    string label=value.Trim().TrimStart('&');
+                    if(childClass.ToString()=="Button"&&(label=="确定"||label=="OK"||label=="好"||label=="关闭"||label=="Close"))button=child;
+                }
+                return true;
+            },IntPtr.Zero);
+            if(button!=IntPtr.Zero&&text.ToString().IndexOf(token,StringComparison.OrdinalIgnoreCase)>=0){dismissed=PostMessage(button,0xF5,IntPtr.Zero,IntPtr.Zero);return !dismissed;}
+            return true;
+        },IntPtr.Zero);
+        if(dismissed)Interlocked.Increment(ref PsExportDialogsDismissed);
+        return dismissed;
     }
     static void HostCommitExport(Map result,string staging,string finalPath){
         if(!File.Exists(staging))throw RetryMark(new IOException("Photoshop 报告导出成功，但暂存文件不存在。"),true,true,"staging-missing");
@@ -170,6 +223,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         int retries=Math.Max(0,Math.Min(HostMaxRetries,ConfiguredHostRetries));
         int delayMs=Math.Max(0,Math.Min(HostMaxRetryDelayMs,ConfiguredHostRetryDelayMs));
         int attempt=0;
+        int dialogsBefore=PsExportDialogsDismissed;
         while(true){
             attempt++;
             bool staged=ps&&action=="export"&&!String.IsNullOrEmpty(value);
@@ -178,6 +232,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
                 Map result=CallOnce(ps,action,staging??value,doc,width,project,seq,module,args);
                 if(staged)HostCommitExport(result,staging,Path.GetFullPath(value));
                 if(attempt>1){result["attempts"]=attempt;result["retried"]=attempt-1;}
+                if(PsExportDialogsDismissed>dialogsBefore)result["dialogsDismissed"]=PsExportDialogsDismissed-dialogsBefore;
                 return result;
             }catch(Exception e){
                 bool marked=RetryTagged(e,RetryableKey);
@@ -196,6 +251,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
                     if(safe)e.Data[RetryExhaustedKey]=true;
                     e.Data[RetryAttemptsKey]=attempt;
                 }
+                if(PsExportDialogsDismissed>dialogsBefore)e.Data[RetryDialogsKey]=PsExportDialogsDismissed-dialogsBefore;
                 throw;
             }
         }
@@ -246,9 +302,14 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         }
         // 查找进程约 20 ms，只在请求 1.5 秒内未被扩展认领时检查一次，正常请求不再付这笔开销。
         bool checkedProcess=script;
+        long nextDialogCheck=0;
         try{
             var nextBridgeCheck=3000L;
             while(clock.Elapsed.TotalSeconds<(action=="batch"?3600:action=="render"||action=="export"?1800:action=="action"?600:(action=="import"?600:(action=="open"||action=="subject"||action=="save-as"||action=="psd")?120:claimSeconds+2))){
+                if(ps&&action=="export"&&!String.IsNullOrEmpty(value)&&clock.ElapsedMilliseconds>=nextDialogCheck){
+                    nextDialogCheck=clock.ElapsedMilliseconds+150;
+                    TryDismissPsExportError(value);
+                }
                 if(!checkedProcess&&clock.ElapsedMilliseconds>1500&&File.Exists(input)){
                     checkedProcess=true;
                     Need(Process.GetProcessesByName(module=="ps"?"Photoshop":module=="br"?"Adobe Bridge":module=="ae"?"AfterFX":module=="au"?"Adobe Audition":module=="me"?"Adobe Media Encoder":"Adobe Premiere Pro").Length>0,"请先打开 "+module+"。");
@@ -466,6 +527,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
             if(e.Data!=null&&e.Data.Contains(RetryAttemptsKey))error["attempts"]=e.Data[RetryAttemptsKey];
             if(RetryFlag(e,RetryExhaustedKey))error["retriesExhausted"]=true;
             if(e.Data!=null&&e.Data.Contains(RetryStagingKey))error["staging"]=e.Data[RetryStagingKey];
+            if(e.Data!=null&&e.Data.Contains(RetryDialogsKey))error["dialogsDismissed"]=e.Data[RetryDialogsKey];
             Console.Error.WriteLine(Json.Encode(error));return e is ArgumentException?2:1;
         }
     }
