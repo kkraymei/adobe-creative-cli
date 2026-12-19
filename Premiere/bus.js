@@ -31,7 +31,8 @@ function tick(){
     let q;
     try{q=JSON.parse(r.data)}catch(e){return;}
     if(!/^[a-f0-9]{32}$/.test(q.id)||typeof q.action!=='string')return;
-    const key=base+q.id;
+    // 应用前缀既隔离各宿主的在途请求，也让 CLI 只检查当前应用的 .running。
+    const key=root+q.id;
     if(fs.rename(request,key+'.running').err)return;
     busy=true;
     function finish(v){

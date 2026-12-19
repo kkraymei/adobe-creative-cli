@@ -122,7 +122,8 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         bool flowPs=ps&&Environment.GetEnvironmentVariable("ADOBE_FLOW_CHILD")=="1";
         if(flowPs)Need(true.Equals(CcState(FlowReadyFindApp("ps"))["ready"]),"Flow 中 Photoshop CEP 心跳已失效，已阻止 JSX 自动启动。");
         bool script=ps&&!flowPs&&!PsBridgeReady();
-        string stem=Path.Combine(Root,id),output=stem+".json",input=script?stem+".jsx":Path.Combine(Root,module+"-request.json");
+        // 请求、响应与运行标记都带应用前缀，不同宿主的在途请求互不阻塞。
+        string stem=Path.Combine(Root,module+"-"+id),output=stem+".json",input=script?stem+".jsx":Path.Combine(Root,module+"-request.json");
         // 仅状态查询允许较慢的宿主初始化。写请求不延长有效期，不重发。
         int claimSeconds=action=="status" && module!="au"?60:20;
         var expires=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+claimSeconds*1000;
@@ -137,7 +138,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
             // `adobe ps ... | 下一条命令` 或 adobe flow 会等到 PS 退出才结束。
             using(Process.Start(new ProcessStartInfo(Ps,Quote(input)){UseShellExecute=true})){}
         }else{
-            Need(!File.Exists(input)&&Directory.GetFiles(Root,"*.running").Length==0,"上一条请求仍在处理中，请检查应用。");
+            Need(!File.Exists(input)&&Directory.GetFiles(Root,module+"-*.running").Length==0,"上一条 "+module+" 请求仍在处理中，请检查应用。");
             File.WriteAllText(stem+".in",Json.Encode(q),new UTF8Encoding(false));
             File.Move(stem+".in",input);
         }
