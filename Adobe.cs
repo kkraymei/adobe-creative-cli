@@ -16,7 +16,7 @@ using Map=System.Collections.Generic.Dictionary<string,object>;
 [assembly: System.Reflection.AssemblyInformationalVersion(Adobe.Version)]
 
 partial class Adobe {
-    internal const string Version="2.2.2";
+    internal const string Version="2.3.0";
     const string Help="Adobe CLI "+Version+@" · Windows
   adobe doctor                        检查应用与命令路径
   adobe cc list | versions | status | plugins | doctor
@@ -33,11 +33,16 @@ partial class Adobe {
   adobe pr marker <名称>              在当前播放头添加序列标记
   adobe flow <计划.json> [--check|--apply] [--wait-ms 毫秒] [--resume|--restart] [--set 名=值]
   adobe uxp recover [--apply] [--timeout 毫秒]  预览或恢复已运行 PS 的开发插件
+  宿主命令与 flow 支持 --retries 0..10 [--retry-delay-ms 0..5000]，默认额外重试 2 次
 PS / PR 操作默认预览，追加 --apply 执行。PR 实时命令需先打开 Premiere。
 PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数见 README.md。";
     // JSON 使用 Lightroom\Bridge.cs 的 Json 编解码，避免 JavaScriptSerializer 首次加载约 35 ms。
     static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"AdobeCLI");
     static bool UseUxpBackend=false;
+    const int HostDefaultRetries=2,HostMaxRetries=10,HostDefaultRetryDelayMs=200,HostMaxRetryDelayMs=5000;
+    static int ConfiguredHostRetries=HostDefaultRetries,ConfiguredHostRetryDelayMs=HostDefaultRetryDelayMs;
+    const string RetryableKey="AdobeCLI.Retryable",RetryDeliveredKey="AdobeCLI.Delivered",RetryReasonKey="AdobeCLI.RetryReason";
+    const string RetryAttemptsKey="AdobeCLI.Attempts",RetryExhaustedKey="AdobeCLI.RetryExhausted",RetryStagingKey="AdobeCLI.Staging";
     // 宿主路径统一经 CcCatalog 发现，避免升级年份后仍指向旧安装目录。
     static string InstalledApp(string id){
         var app=CcApps().FirstOrDefault(a=>a.Id==id);
@@ -50,6 +55,55 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         return File.Exists(local)?local:@"C:\Apps\AdobeCLI\Lightroom\lr.exe";
     }
     static void Need(bool ok,string msg){if(!ok)throw new ArgumentException(msg);}
+    static T RetryMark<T>(T error,bool retryable,bool delivered,string reason) where T:Exception{
+        error.Data[RetryableKey]=retryable;error.Data[RetryDeliveredKey]=delivered;error.Data[RetryReasonKey]=reason;
+        return error;
+    }
+    static bool RetryFlag(Exception error,string key){return error!=null&&error.Data!=null&&error.Data.Contains(key)&&true.Equals(error.Data[key]);}
+    static bool RetryTagged(Exception error,string key){return error!=null&&error.Data!=null&&error.Data.Contains(key);}
+    // 这些动作只读取状态，即使宿主已经受理后报错，重复执行也不会产生第二次业务写入。
+    static bool RetryReadOnly(string action){
+        return new[]{"status","docs","documents","formats","actions","selected","jobs","layers","comps","effects","sequences","bins","timeline"}.Contains(action);
+    }
+    static bool RetrySafeAfterDelivery(bool ps,string action){
+        // PS export 每次尝试写入独立暂存文件，最终目标只在成功后提交，因此可安全重放。
+        return ps&&action=="export"||RetryReadOnly(action);
+    }
+    static void HostRetryDelay(int baseDelayMs,int failedAttempt){
+        if(baseDelayMs<=0)return;
+        int factor=1<<Math.Min(Math.Max(failedAttempt-1,0),4);
+        int delay=Math.Min(HostMaxRetryDelayMs,baseDelayMs*factor);
+        if(delay>0)Thread.Sleep(delay);
+    }
+    static string HostStagingPath(string finalPath){
+        string full=Path.GetFullPath(finalPath),dir=Path.GetDirectoryName(full),ext=Path.GetExtension(full);
+        for(int i=0;i<5;i++){
+            string candidate=Path.Combine(dir,".adobecli-export-"+Guid.NewGuid().ToString("N")+ext);
+            if(!File.Exists(candidate)&&!Directory.Exists(candidate))return candidate;
+        }
+        throw new IOException("无法为导出分配唯一的暂存文件。");
+    }
+    static void HostDiscardStaging(string staging){
+        if(String.IsNullOrEmpty(staging))return;
+        try{if(File.Exists(staging))File.Delete(staging);}catch(IOException){}catch(UnauthorizedAccessException){}
+    }
+    static void HostCommitExport(Map result,string staging,string finalPath){
+        if(!File.Exists(staging))throw RetryMark(new IOException("Photoshop 报告导出成功，但暂存文件不存在。"),true,true,"staging-missing");
+        if(File.Exists(finalPath)||Directory.Exists(finalPath)){
+            IOException occupied=new IOException("导出完成，但目标路径在执行期间已被占用；完整文件保留在 "+staging+"。");
+            RetryMark(occupied,false,true,"destination-appeared");
+            occupied.Data[RetryStagingKey]=staging;
+            throw occupied;
+        }
+        try{File.Move(staging,finalPath);}
+        catch(IOException e){
+            RetryMark(e,false,true,"staging-commit-failed");
+            e.Data[RetryStagingKey]=staging;
+            throw new IOException("导出文件已完成但无法提交到目标路径，完整文件保留在 "+staging+"："+e.Message,e);
+        }
+        result["file"]=finalPath;
+        if(result.ContainsKey("output"))result["output"]=finalPath;
+    }
     static string Quote(string arg){
         var s=new StringBuilder("\"");int slashes=0;
         foreach(char c in arg){
@@ -111,24 +165,66 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         }
         return false;
     }
+    // 统一重试外壳：只重试已标记为瞬时且尚未送达的请求，或明确可安全重放的只读查询与暂存导出。
     static Map Call(bool ps,string action,string value="",string doc="",int width=0,string project="",string seq="",string module="pr",string[] args=null){
+        int retries=Math.Max(0,Math.Min(HostMaxRetries,ConfiguredHostRetries));
+        int delayMs=Math.Max(0,Math.Min(HostMaxRetryDelayMs,ConfiguredHostRetryDelayMs));
+        int attempt=0;
+        while(true){
+            attempt++;
+            bool staged=ps&&action=="export"&&!String.IsNullOrEmpty(value);
+            string staging=staged?HostStagingPath(value):null;
+            try{
+                Map result=CallOnce(ps,action,staging??value,doc,width,project,seq,module,args);
+                if(staged)HostCommitExport(result,staging,Path.GetFullPath(value));
+                if(attempt>1){result["attempts"]=attempt;result["retried"]=attempt-1;}
+                return result;
+            }catch(Exception e){
+                bool marked=RetryTagged(e,RetryableKey);
+                bool delivered=RetryFlag(e,RetryDeliveredKey);
+                bool safe=RetryFlag(e,RetryableKey)&&(!delivered||RetrySafeAfterDelivery(ps,action));
+                bool willRetry=safe&&attempt<=retries;
+                if(willRetry){
+                    if(staging!=null)HostDiscardStaging(staging);
+                    HostRetryDelay(delayMs,attempt);
+                    continue;
+                }
+                if(staging!=null&&marked&&(delivered==false||safe))HostDiscardStaging(staging);
+                if(staging!=null&&marked&&!(delivered==false||safe)&&!e.Data.Contains(RetryStagingKey))e.Data[RetryStagingKey]=staging;
+                if(marked){
+                    if(!safe)e.Data[RetryableKey]=false;
+                    if(safe)e.Data[RetryExhaustedKey]=true;
+                    e.Data[RetryAttemptsKey]=attempt;
+                }
+                throw;
+            }
+        }
+    }
+    static Map CallOnce(bool ps,string action,string value="",string doc="",int width=0,string project="",string seq="",string module="pr",string[] args=null){
         if(ps&&UseUxpBackend){
             if(Environment.GetEnvironmentVariable("ADOBE_FLOW_CHILD")=="1"){
-                Need(true.Equals(CcState(FlowReadyFindApp("ps"))["uxpReady"]),"Flow 中 Photoshop UXP 心跳已失效。");
+                if(!true.Equals(CcState(FlowReadyFindApp("ps"))["uxpReady"]))
+                    throw RetryMark(new TimeoutException("Flow 中 Photoshop UXP 心跳已失效。"),true,false,"heartbeat-unavailable");
             }else{
                 var recovery=UxpRecover(true,20000);
-                Need(true.Equals(recovery["ready"]),"UXP 未就绪 "+Field(recovery,"reason")+" "+Field(recovery,"error"));
+                if(!true.Equals(recovery["ready"])){
+                    string reason=Field(recovery,"reason");
+                    ArgumentException e=new ArgumentException("UXP 未就绪 "+reason+" "+Field(recovery,"error"));
+                    bool transient=reason=="busy"||reason=="uxp_running"||reason=="uxp_pending"||reason=="timeout"||reason=="load_failed";
+                    throw RetryMark(e,transient,false,"uxp-"+reason);
+                }
             }
             return UxpCall(action,value,doc,width,args);
         }
         var id=Guid.NewGuid().ToString("N");
         if(ps)module="ps";
         bool flowPs=ps&&Environment.GetEnvironmentVariable("ADOBE_FLOW_CHILD")=="1";
-        if(flowPs)Need(true.Equals(CcState(FlowReadyFindApp("ps"))["ready"]),"Flow 中 Photoshop CEP 心跳已失效，已阻止 JSX 自动启动。");
+        if(flowPs&&!true.Equals(CcState(FlowReadyFindApp("ps"))["ready"]))
+            throw RetryMark(new TimeoutException("Flow 中 Photoshop CEP 心跳已失效，已阻止 JSX 自动启动。"),true,false,"heartbeat-unavailable");
         bool script=ps&&!flowPs&&!PsBridgeReady();
         // 请求、响应与运行标记都带应用前缀，不同宿主的在途请求互不阻塞。
         string stem=Path.Combine(Root,module+"-"+id),output=stem+".json",input=script?stem+".jsx":Path.Combine(Root,module+"-request.json");
-        // 仅状态查询允许较慢的宿主初始化。写请求不延长有效期，不重发。
+        // 仅状态查询允许较慢的宿主初始化。单次提交不重发；已标记可重试的未认领错误由外层 Call 重新提交。
         int claimSeconds=action=="status" && module!="au"?60:20;
         var expires=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+claimSeconds*1000;
         var q=new {id,action,value,doc,width,path=value,project,seq,expires,args};
@@ -143,7 +239,8 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
             if(String.IsNullOrEmpty(Ps))throw new InvalidOperationException("找不到 Photoshop 安装。");
             using(Process.Start(new ProcessStartInfo(Ps,Quote(input)){UseShellExecute=true})){}
         }else{
-            Need(!File.Exists(input)&&Directory.GetFiles(Root,module+"-*.running").Length==0,"上一条 "+module+" 请求仍在处理中，请检查应用。");
+            if(File.Exists(input)||Directory.GetFiles(Root,module+"-*.running").Length>0)
+                throw RetryMark(new ArgumentException("上一条 "+module+" 请求仍在处理中，请检查应用。"),true,false,"host-busy");
             File.WriteAllText(stem+".in",Json.Encode(q),new UTF8Encoding(false));
             File.Move(stem+".in",input);
         }
@@ -161,7 +258,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
                     if(BridgeBlocked())throw new InvalidOperationException("Bridge 主窗口已禁用，请检查并处理启动脚本提示或其他模态对话框，再重试。");
                 }
                 if(!script && clock.Elapsed.TotalSeconds>=claimSeconds && File.Exists(input))
-                    throw new TimeoutException(module+" CEP 未认领请求，请检查扩展清单和启动状态。");
+                    throw RetryMark(new TimeoutException(module+" CEP 未认领请求，请检查扩展清单和启动状态。"),true,false,"not-claimed");
                 if(File.Exists(output)&&!File.Exists(stem+".running")){
                     string raw;
                     try{raw=File.ReadAllText(output).TrimStart('\ufeff').Trim();}
@@ -173,14 +270,15 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
                             if(script){Thread.Sleep(10);continue;}
                             throw new IOException(module+": "+e.Message);
                         }
-                        if(result.ContainsKey("error"))throw new IOException(result["error"].ToString());
+                        if(result.ContainsKey("error"))throw RetryMark(new IOException(result["error"].ToString()),true,true,"host-error");
                         return result;
                     }
                     if(!script)throw new IOException(module+": "+raw.Substring(0,Math.Min(raw.Length,160)));
                 }
                 Thread.Sleep(15);
             }
-            throw new TimeoutException(ps?"Photoshop 未回复，请检查对话框。":"应用未回复，请检查弹窗或在扩展菜单打开 Adobe CLI。");
+            bool claimed=!script&&!File.Exists(input);
+            throw RetryMark(new TimeoutException(ps?"Photoshop 未回复，请检查对话框。":"应用未回复，请检查弹窗或在扩展菜单打开 Adobe CLI。"),false,claimed,"delivery-timeout");
         } finally {
             foreach(var f in new[]{input,output})try{if(File.Exists(f))File.Delete(f);}catch(IOException){}
         }
@@ -307,8 +405,9 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
             if(app=="flow")return Flow(argv.Skip(1).ToArray());
             Need(FlowApps.Contains(app),"使用 adobe --help 查看命令。");
             var forward=new List<string>();
-            if(app=="ps"){
-                for(int i=1;i<argv.Length;i++){
+            bool hasRetries=false,hasRetryDelay=false;
+            for(int i=1;i<argv.Length;i++){
+                if(app=="ps"){
                     string mode=null;
                     if(argv[i]=="--backend"){
                         Need(i+1<argv.Length,"--backend 需要 cep 或 uxp。");
@@ -316,12 +415,38 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
                     }else if(argv[i].StartsWith("--backend=",StringComparison.Ordinal)){
                         mode=argv[i].Substring("--backend=".Length);
                     }
-                    if(mode==null){forward.Add(argv[i]);continue;}
-                    mode=mode.ToLowerInvariant();
-                    Need(mode=="cep"||mode=="uxp","--backend 只支持 cep 或 uxp。");
-                    UseUxpBackend=mode=="uxp";
+                    if(mode!=null){
+                        mode=mode.ToLowerInvariant();
+                        Need(mode=="cep"||mode=="uxp","--backend 只支持 cep 或 uxp。");
+                        UseUxpBackend=mode=="uxp";
+                        continue;
+                    }
                 }
-            }else forward.AddRange(argv.Skip(1));
+                string raw=argv[i];
+                if(raw=="--retries"||raw.StartsWith("--retries=",StringComparison.Ordinal)){
+                    Need(!hasRetries,"--retries 只能指定一次。");
+                    string text;
+                    if(raw=="--retries"){
+                        Need(i+1<argv.Length,"--retries 需要 0 至 "+HostMaxRetries+" 的整数。");
+                        text=argv[++i];
+                    }else text=raw.Substring("--retries=".Length);
+                    int value;
+                    Need(Int32.TryParse(text,out value)&&value>=0&&value<=HostMaxRetries,"--retries 需要 0 至 "+HostMaxRetries+" 的整数。");
+                    ConfiguredHostRetries=value;hasRetries=true;continue;
+                }
+                if(raw=="--retry-delay-ms"||raw.StartsWith("--retry-delay-ms=",StringComparison.Ordinal)){
+                    Need(!hasRetryDelay,"--retry-delay-ms 只能指定一次。");
+                    string text;
+                    if(raw=="--retry-delay-ms"){
+                        Need(i+1<argv.Length,"--retry-delay-ms 需要 0 至 "+HostMaxRetryDelayMs+" 的整数。");
+                        text=argv[++i];
+                    }else text=raw.Substring("--retry-delay-ms=".Length);
+                    int value;
+                    Need(Int32.TryParse(text,out value)&&value>=0&&value<=HostMaxRetryDelayMs,"--retry-delay-ms 需要 0 至 "+HostMaxRetryDelayMs+" 的整数。");
+                    ConfiguredHostRetryDelayMs=value;hasRetryDelay=true;continue;
+                }
+                forward.Add(raw);
+            }
             if(forward.Count==0||forward[0]=="--help"){Console.WriteLine(AllHelp);return 0;}
             Directory.CreateDirectory(Root);
             using(var mutex=new FileStream(Path.Combine(Root,app+".lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None)){
@@ -334,7 +459,14 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
             }
             return 0;
         }catch(Exception e){
-            Console.Error.WriteLine(Json.Encode(new {error=e.Message}));return e is ArgumentException?2:1;
+            var error=new Map{{"error",e.Message}};
+            if(RetryTagged(e,RetryableKey))error["retryable"]=RetryFlag(e,RetryableKey);
+            if(RetryTagged(e,RetryDeliveredKey))error["delivered"]=RetryFlag(e,RetryDeliveredKey);
+            if(RetryTagged(e,RetryReasonKey))error["retryReason"]=e.Data[RetryReasonKey];
+            if(e.Data!=null&&e.Data.Contains(RetryAttemptsKey))error["attempts"]=e.Data[RetryAttemptsKey];
+            if(RetryFlag(e,RetryExhaustedKey))error["retriesExhausted"]=true;
+            if(e.Data!=null&&e.Data.Contains(RetryStagingKey))error["staging"]=e.Data[RetryStagingKey];
+            Console.Error.WriteLine(Json.Encode(error));return e is ArgumentException?2:1;
         }
     }
 }

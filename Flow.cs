@@ -14,7 +14,7 @@ using Map=System.Collections.Generic.Dictionary<string,object>;
 // 预览：每步只做预览；依赖前面写入步骤结果的步骤标为 deferred，不执行。
 // 执行：每步先预览，确认是写入再加 --apply；每完成一步就记录状态，中断后可 --resume 跳过已完成的步骤。
 partial class Adobe {
-    const string FlowUsage="adobe flow 计划.json [--check|--apply] [--wait-ms 0..60000] [--resume|--restart] [--set 名=值]...";
+    const string FlowUsage="adobe flow 计划.json [--check|--apply] [--wait-ms 0..60000] [--retries 0..10] [--retry-delay-ms 0..5000] [--resume|--restart] [--set 名=值]...";
     const int FlowMaxSteps=50,FlowMaxCommand=30000;
     static readonly string[] FlowApps={"ps","pr","ae","me","br","pdf","lr","au","ai","id","acr","iedt"};
     static readonly Regex FlowRef=new Regex(@"\$\{([A-Za-z_][A-Za-z0-9_-]*)((?:\.[A-Za-z_][A-Za-z0-9_-]*)+)\}");
@@ -25,8 +25,9 @@ partial class Adobe {
 
     static int Flow(string[] argv){
         string planPath=null;bool apply=false,resume=false,restart=false;
-        bool check=false,hasWait=false;
+        bool check=false,hasWait=false,hasRetries=false,hasRetryDelay=false;
         int waitMs=20000;
+        int retries=HostDefaultRetries,retryDelayMs=HostDefaultRetryDelayMs;
         var sets=new List<KeyValuePair<string,string>>();
         for(int i=0;i<argv.Length;i++){
             string a=argv[i];
@@ -35,6 +36,18 @@ partial class Adobe {
             else if(a=="--wait-ms"){
                 Need(!hasWait&&++i<argv.Length&&Int32.TryParse(argv[i],out waitMs)&&waitMs>=0&&waitMs<=60000,FlowUsage);
                 hasWait=true;
+            }
+            else if(a=="--retries"||a.StartsWith("--retries=",StringComparison.Ordinal)){
+                string value=null;
+                if(a=="--retries"){if(++i<argv.Length)value=argv[i];}else value=a.Substring("--retries=".Length);
+                Need(!hasRetries&&value!=null&&Int32.TryParse(value,out retries)&&retries>=0&&retries<=HostMaxRetries,FlowUsage);
+                hasRetries=true;
+            }
+            else if(a=="--retry-delay-ms"||a.StartsWith("--retry-delay-ms=",StringComparison.Ordinal)){
+                string value=null;
+                if(a=="--retry-delay-ms"){if(++i<argv.Length)value=argv[i];}else value=a.Substring("--retry-delay-ms=".Length);
+                Need(!hasRetryDelay&&value!=null&&Int32.TryParse(value,out retryDelayMs)&&retryDelayMs>=0&&retryDelayMs<=HostMaxRetryDelayMs,FlowUsage);
+                hasRetryDelay=true;
             }
             else if(a=="--resume")resume=true;
             else if(a=="--restart")restart=true;
@@ -126,25 +139,25 @@ partial class Adobe {
                     continue;
                 }
                 Need(!args.Contains("--apply"),"步骤参数展开后不能包含 --apply。");
-                var dependency=FlowDependency(args,waitMs,false,false,apply);
+                var dependency=FlowDependencyWithRetry(args,waitMs,false,apply,retries,retryDelayMs);
                 if(!true.Equals(dependency["ready"])){
                     failed=step.Id;exit=1;
                     report.Add(new Map{{"id",step.Id},{"status","failed"},{"exit",1},{"run",display},{"dependency",dependency}});
                     break;
                 }
-                var r=RunChild(args);
+                var r=RunChild(args,retries,retryDelayMs);
                 bool write=r.Exit==0&&true.Equals(Json.Get(r.Result,"preview"));
                 string status=r.Exit!=0?"failed":write?(apply?"applied":"preview"):"done";
                 if(write&&apply){
                     var previewDependency=dependency;
-                    dependency=FlowDependency(args,waitMs,false,true,apply);
+                    dependency=FlowDependencyWithRetry(args,waitMs,true,apply,retries,retryDelayMs);
                     dependency["previewCheck"]=previewDependency;
                     if(!true.Equals(dependency["ready"])){
                         failed=step.Id;exit=1;
                         report.Add(new Map{{"id",step.Id},{"status","failed"},{"exit",1},{"run",display},{"dependency",dependency}});
                         break;
                     }
-                    r=RunChild(args.Concat(new[]{"--apply"}).ToList());
+                    r=RunChild(args.Concat(new[]{"--apply"}).ToList(),retries,retryDelayMs);
                     status=r.Exit==0?"applied":r.Exit==3&&step.AllowPartial?"partial":"failed";
                 }
                 if(write&&!apply){deferred.Add(step.Id);results[step.Id]=Planned(r.Result);}
@@ -162,10 +175,32 @@ partial class Adobe {
         Console.WriteLine(Json.Encode(new {
             flow=Json.Get(plan,"name") as string??Path.GetFileNameWithoutExtension(planPath),
             plan=planPath,preview=!apply,
-            completed=report.Count(o=>finishedStates.Contains(Field(o,"status"))),total=steps.Count,failed,
+            completed=report.Count(o=>finishedStates.Contains(Field(o,"status"))),total=steps.Count,failed,retries,retryDelayMs,
             deferred=report.Where(o=>Field(o,"status")=="deferred").Select(o=>Field(o,"id")).ToArray(),
             steps=report}));
         return exit;
+    }
+
+    // Flow 自己的瞬时重试只发生在宿主就绪检查阶段，此时还没有提交任何写入。
+    static Map FlowDependencyWithRetry(List<string> args,int waitMs,bool execute,bool recover,int retries,int delayMs){
+        int attempt=0;
+        while(true){
+            attempt++;
+            Map dependency=FlowDependency(args,waitMs,false,execute,recover);
+            if(true.Equals(dependency["ready"])){
+                if(attempt>1){dependency["attempts"]=attempt;dependency["retried"]=attempt-1;}
+                return dependency;
+            }
+            string reason=Field(dependency,"reason");
+            bool transient=reason=="not-ready"||reason=="timeout"||reason=="busy"||reason=="uxp_running"||reason=="uxp_pending"||reason=="load_failed"||reason=="not-running"&&args[0]=="ps";
+            dependency["retryable"]=transient;
+            if(!transient||attempt>retries){
+                if(attempt>1){dependency["attempts"]=attempt;dependency["retried"]=attempt-1;}
+                if(transient&&attempt>retries)dependency["retriesExhausted"]=true;
+                return dependency;
+            }
+            HostRetryDelay(delayMs,attempt);
+        }
     }
 
     static List<FlowStep> ParseSteps(Map plan,Dictionary<string,string> vars){
@@ -190,6 +225,7 @@ partial class Adobe {
             }
             Need(FlowApps.Contains(args[0]),"步骤 "+id+" 的应用必须是 "+String.Join("、",FlowApps)+" 之一。");
             Need(!args.Contains("--apply"),"步骤 "+id+" 不要写 --apply，由 adobe flow --apply 统一控制。");
+            Need(!args.Any(a=>a=="--retries"||a.StartsWith("--retries=",StringComparison.Ordinal)||a=="--retry-delay-ms"||a.StartsWith("--retry-delay-ms=",StringComparison.Ordinal)),"步骤 "+id+" 不要写重试参数，请用 adobe flow --retries 和 --retry-delay-ms 统一控制。");
             Need(!args.Any(a=>a=="-"),"步骤 "+id+" 不能从管道读取，请用 ${步骤.outputs} 引用前一步。");
             foreach(var a in args)foreach(Match r in FlowRef.Matches(a)){
                 string target=r.Groups[1].Value,path=r.Groups[2].Value.Substring(1);
@@ -283,9 +319,14 @@ partial class Adobe {
         return m;
     }
 
-    static FlowRun RunChild(List<string> args){
+    static FlowRun RunChild(List<string> args,int retries,int retryDelayMs){
         string self=Process.GetCurrentProcess().MainModule.FileName;
-        var psi=new ProcessStartInfo(self,String.Join(" ",args.Select(Quote))){
+        var child=new List<string>(args);
+        if(args[0]!="lr"){
+            child.Add("--retries");child.Add(retries.ToString(CultureInfo.InvariantCulture));
+            child.Add("--retry-delay-ms");child.Add(retryDelayMs.ToString(CultureInfo.InvariantCulture));
+        }
+        var psi=new ProcessStartInfo(self,String.Join(" ",child.Select(Quote))){
             UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,
             StandardOutputEncoding=new UTF8Encoding(false),StandardErrorEncoding=new UTF8Encoding(false)};
         psi.EnvironmentVariables["ADOBE_FLOW_CHILD"]="1";
@@ -313,6 +354,7 @@ partial class Adobe {
                 Map em=null;
                 if(e.StartsWith("{"))try{em=Json.Parse(e);}catch(FormatException){}
                 result["error"]=em!=null&&em.ContainsKey("error")?em["error"]:e;
+                if(em!=null)foreach(var kv in em)if(kv.Key!="error"&&!result.ContainsKey(kv.Key))result[kv.Key]=kv.Value;
             }
             return new FlowRun{Exit=p.ExitCode,Result=result};
         }

@@ -136,14 +136,14 @@ partial class Adobe {
     }
 
     static Map UxpCall(string action,string value="",string doc="",int width=0,string[] args=null){
-        Need(UxpPsReady(),"Photoshop UXP 扩展未就绪，请检查 adobe uxp recover。");
+        if(!UxpPsReady())throw RetryMark(new ArgumentException("Photoshop UXP 扩展未就绪，请检查 adobe uxp recover。"),true,false,"heartbeat-unavailable");
         if(String.IsNullOrWhiteSpace(action))throw new ArgumentException("Photoshop UXP 请求缺少 action。","action");
 
         string requestPath=UxpRequestPath,runningPath=UxpRunningPath,responsePath=UxpResponsePath;
         if(File.Exists(runningPath))
-            throw new InvalidOperationException("上一条 Photoshop UXP 请求仍在处理中：存在 uxp-ps-request.running。请检查 Photoshop 界面、对话框及该文件，确认没有任务运行后再清理并重试。");
+            throw RetryMark(new InvalidOperationException("上一条 Photoshop UXP 请求仍在处理中：存在 uxp-ps-request.running。请检查 Photoshop 界面、对话框及该文件，确认没有任务运行后再清理并重试。"),true,false,"host-busy");
         if(File.Exists(requestPath))
-            throw new InvalidOperationException("上一条 Photoshop UXP 请求仍在待领取队列中：存在 uxp-ps-request.json。请检查 Photoshop 中的插件状态，确认后再清理并重试。");
+            throw RetryMark(new InvalidOperationException("上一条 Photoshop UXP 请求仍在待领取队列中：存在 uxp-ps-request.json。请检查 Photoshop 中的插件状态，确认后再清理并重试。"),true,false,"queue-pending");
         // 此时没有本协议的在途请求；清掉上次遗留的响应，避免把旧结果当成本次结果。
         if(File.Exists(responsePath))File.Delete(responsePath);
 
@@ -161,8 +161,8 @@ partial class Adobe {
             clock=Stopwatch.StartNew();
             try{File.Move(temp,requestPath);}
             catch(IOException e){
-                if(File.Exists(runningPath))throw new InvalidOperationException("无法提交 Photoshop UXP 请求：存在 uxp-ps-request.running。请检查 Photoshop 是否仍在处理上一条请求，确认后再清理并重试。",e);
-                if(File.Exists(requestPath))throw new InvalidOperationException("无法提交 Photoshop UXP 请求：uxp-ps-request.json 已被其他请求占用。请检查 Photoshop 插件状态后再重试。",e);
+                if(File.Exists(runningPath))throw RetryMark(new InvalidOperationException("无法提交 Photoshop UXP 请求：存在 uxp-ps-request.running。请检查 Photoshop 是否仍在处理上一条请求，确认后再清理并重试。",e),true,false,"host-busy");
+                if(File.Exists(requestPath))throw RetryMark(new InvalidOperationException("无法提交 Photoshop UXP 请求：uxp-ps-request.json 已被其他请求占用。请检查 Photoshop 插件状态后再重试。",e),true,false,"queue-pending");
                 throw;
             }
             submitted=true;
@@ -198,7 +198,7 @@ partial class Adobe {
                                 object error=Json.Get(response,"error");
                                 string message=error==null?"":Convert.ToString(error,CultureInfo.InvariantCulture);
                                 if(String.IsNullOrEmpty(message))message="插件返回 ok=false。";
-                                throw new IOException("Photoshop UXP 请求失败："+message);
+                                throw RetryMark(new IOException("Photoshop UXP 请求失败："+message),true,true,"host-error");
                             }
                             Map result=Json.Get(response,"result") as Map;
                             if(result==null)throw new IOException("Photoshop UXP 响应成功但缺少对象类型的 result。已保留响应与运行现场供诊断。");
@@ -215,9 +215,9 @@ partial class Adobe {
                     }
                     string stale=staleCleanupFailed?" 另有一个 id 不匹配的旧响应未能清理，请检查文件占用。":"";
                     if(claimed)
-                        throw new TimeoutException("Photoshop UXP 已认领请求但未在 "+waitSeconds+" 秒内完成（action="+action+"）。已保留 uxp-ps-request.running 和可能的响应，请检查 Photoshop 界面或模态对话框；本次不会重试。"+stale);
+                        throw RetryMark(new TimeoutException("Photoshop UXP 已认领请求但未在 "+waitSeconds+" 秒内完成（action="+action+"）。已保留 uxp-ps-request.running 和可能的响应，请检查 Photoshop 界面或模态对话框；本次不会重试。"+stale),false,true,"delivery-timeout");
                     unclaimedTimeout=true;
-                    throw new TimeoutException("Photoshop UXP 未认领请求（action="+action+"，等待 "+waitSeconds+" 秒）。待领取的本次请求不会重试，超时清理后请检查 Photoshop UXP 插件是否正在运行。"+stale);
+                    throw RetryMark(new TimeoutException("Photoshop UXP 未认领请求（action="+action+"，等待 "+waitSeconds+" 秒）。待领取的本次请求已安全清理，可重新提交；请检查 Photoshop UXP 插件是否正在运行。"+stale),true,false,"not-claimed");
                 }
                 Thread.Sleep(UxpPollMs);
             }
