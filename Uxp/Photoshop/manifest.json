@@ -1,0 +1,31 @@
+{
+  "manifestVersion": 5,
+  "id": "io.github.kkraymei.adobecli.uxp",
+  "name": "AdobeCLI Local Bridge",
+  "version": "0.1.0",
+  "main": "index.html",
+  "host": {
+    "app": "PS",
+    "minVersion": "27.4.0",
+    "data": {
+      "apiVersion": 2,
+      "loadEvent": "startup"
+    }
+  },
+  "requiredPermissions": {
+    "localFileSystem": "fullAccess"
+  },
+  "entrypoints": [
+    {
+      "type": "panel",
+      "id": "adobeCliBridge",
+      "label": {
+        "default": "AdobeCLI Bridge"
+      },
+      "minimumSize": {
+        "width": 220,
+        "height": 80
+      }
+    }
+  ]
+}

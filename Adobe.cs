@@ -1,0 +1,334 @@
+using System;
+using System.IO;
+using System.IO.Compression;
+using System.Xml;
+using System.Xml.Linq;
+using System.Linq;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Threading;
+using System.Text;
+
+using Map=System.Collections.Generic.Dictionary<string,object>;
+
+[assembly: System.Reflection.AssemblyVersion(Adobe.Version)]
+[assembly: System.Reflection.AssemblyFileVersion(Adobe.Version+".0")]
+[assembly: System.Reflection.AssemblyInformationalVersion(Adobe.Version)]
+
+partial class Adobe {
+    internal const string Version="2.2.0";
+    const string Help="Adobe CLI "+Version+@" · Windows
+  adobe doctor                        检查应用与命令路径
+  adobe cc list | versions | status | plugins | doctor
+  adobe cc ready 应用... [--timeout 毫秒]  等待 CEP 心跳
+  adobe cc launch 应用...             默认预览，--apply 启动，应用可能联网
+  adobe lr <原有 lr 参数>             例如 adobe lr status
+  adobe ps status | docs | layers     当前文档、文档清单、图层树
+  adobe ps open <文件>
+  adobe ps export <新文件.jpg|png> [--width 最大宽度]
+  adobe ps show <图层ID> | hide <图层ID>
+  adobe pr status | sequences | bins | timeline
+  adobe pr inspect <工程.prproj>      离线列出已保存的序列
+  adobe pr import <媒体文件>... [--files 清单|-]  导入到工程根目录，已有的跳过
+  adobe pr marker <名称>              在当前播放头添加序列标记
+  adobe flow <计划.json> [--check|--apply] [--wait-ms 毫秒] [--resume|--restart] [--set 名=值]
+  adobe uxp recover [--apply] [--timeout 毫秒]  预览或恢复已运行 PS 的开发插件
+PS / PR 操作默认预览，追加 --apply 执行。PR 实时命令需先打开 Premiere。
+PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数见 README.md。";
+    // JSON 使用 Lightroom\Bridge.cs 的 Json 编解码，避免 JavaScriptSerializer 首次加载约 35 ms。
+    static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"AdobeCLI");
+    static bool UseUxpBackend=false;
+    static readonly string Ps=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"Adobe","Adobe Photoshop 2026","Photoshop.exe");
+    static readonly string Pr=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"Adobe","Adobe Premiere Pro 2026","Adobe Premiere Pro.exe");
+    static readonly string Lr=Environment.GetEnvironmentVariable("ADOBE_LR_EXE")??FindLr();
+    static string FindLr(){
+        string local=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Lightroom","lr.exe");
+        return File.Exists(local)?local:@"C:\Apps\AdobeCLI\Lightroom\lr.exe";
+    }
+    static void Need(bool ok,string msg){if(!ok)throw new ArgumentException(msg);}
+    static string Quote(string arg){
+        var s=new StringBuilder("\"");int slashes=0;
+        foreach(char c in arg){
+            if(c=='\\'){slashes++;continue;}
+            if(c=='"')s.Append('\\',slashes+1);
+            s.Append('\\',slashes).Append(c);slashes=0;
+        }
+        return s.Append('\\',slashes*2).Append('"').ToString();
+    }
+    static int Lightroom(string[] args){
+        Need(File.Exists(Lr),"找不到 lr.exe，可设置 ADOBE_LR_EXE。");
+        using(var p=Process.Start(new ProcessStartInfo(Lr,String.Join(" ",args.Select(Quote))){UseShellExecute=false})){
+            p.WaitForExit();return p.ExitCode;
+        }
+    }
+    static object Inspect(string path){
+        Need(Path.GetExtension(path).ToLowerInvariant()==".prproj","需要 .prproj 文件。");
+        using(var file=File.OpenRead(path)){
+            bool gzip=file.ReadByte()==31 && file.ReadByte()==139;file.Position=0;
+            using(Stream data=gzip?(Stream)new GZipStream(file,CompressionMode.Decompress):file)
+            using(var xml=XmlReader.Create(data,new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,MaxCharactersInDocument=512L*1024*1024})){
+                var seq=new List<object>();
+                xml.MoveToContent();Need(xml.LocalName=="PremiereData","不支持此工程格式。");
+                while(xml.Read()){
+                    if(xml.NodeType!=XmlNodeType.Element||xml.Depth!=1||xml.LocalName!="Sequence")continue;
+                    using(var sub=xml.ReadSubtree()){
+                        var el=XElement.Load(sub);
+                        seq.Add(new {name=(string)el.Element("Name"),id=(string)el.Attribute("ObjectUID")});
+                    }
+                }
+                return new {project=Path.GetFullPath(path),sequences=seq};
+            }
+        }
+    }
+    static string Literal(object o){
+        var s=new StringBuilder();
+        foreach(char c in Json.Encode(o))if(c>127)s.Append("\\u"+((int)c).ToString("x4"));else s.Append(c);
+        return s.ToString();
+    }
+    static bool PsBridgeReady(){
+        DateTime stamp=File.GetLastWriteTimeUtc(Path.Combine(Root,"ps-ready"));
+        if((DateTime.UtcNow-stamp).TotalSeconds>6)return false;
+        foreach(var p in Process.GetProcessesByName("Photoshop")){
+            using(p){
+                try{if(p.StartTime.ToUniversalTime()<=stamp)return true;}
+                catch(InvalidOperationException){} // 重启期间旧进程可能已经退出
+            }
+        }
+        return false;
+    }
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool IsWindowEnabled(IntPtr hwnd);
+    static bool BridgeBlocked(){
+        foreach(var p in Process.GetProcessesByName("Adobe Bridge")){
+            using(p){
+                var hwnd=p.MainWindowHandle;
+                if(hwnd!=IntPtr.Zero&&!IsWindowEnabled(hwnd))return true;
+            }
+        }
+        return false;
+    }
+    static Map Call(bool ps,string action,string value="",string doc="",int width=0,string project="",string seq="",string module="pr",string[] args=null){
+        if(ps&&UseUxpBackend){
+            if(Environment.GetEnvironmentVariable("ADOBE_FLOW_CHILD")=="1"){
+                Need(true.Equals(CcState(FlowReadyFindApp("ps"))["uxpReady"]),"Flow 中 Photoshop UXP 心跳已失效。");
+            }else{
+                var recovery=UxpRecover(true,20000);
+                Need(true.Equals(recovery["ready"]),"UXP 未就绪 "+Field(recovery,"reason")+" "+Field(recovery,"error"));
+            }
+            return UxpCall(action,value,doc,width,args);
+        }
+        var id=Guid.NewGuid().ToString("N");
+        if(ps)module="ps";
+        bool flowPs=ps&&Environment.GetEnvironmentVariable("ADOBE_FLOW_CHILD")=="1";
+        if(flowPs)Need(true.Equals(CcState(FlowReadyFindApp("ps"))["ready"]),"Flow 中 Photoshop CEP 心跳已失效，已阻止 JSX 自动启动。");
+        bool script=ps&&!flowPs&&!PsBridgeReady();
+        string stem=Path.Combine(Root,id),output=stem+".json",input=script?stem+".jsx":Path.Combine(Root,module+"-request.json");
+        // 仅状态查询允许较慢的宿主初始化。写请求不延长有效期，不重发。
+        int claimSeconds=action=="status" && module!="au"?60:20;
+        var expires=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+claimSeconds*1000;
+        var q=new {id,action,value,doc,width,path=value,project,seq,expires,args};
+        var clock=Stopwatch.StartNew();
+        if(script){
+            using(var reader=new StreamReader(typeof(Adobe).Assembly.GetManifestResourceStream("Photoshop.jsx"))){
+                string jsx=reader.ReadToEnd().Replace("/*OUTPUT*/",Literal(output.Replace('\\','/'))).Replace("/*REQUEST*/",Literal(q));
+                File.WriteAllText(input,jsx,new UTF8Encoding(false));
+            }
+            // 用 ShellExecute 启动，Photoshop 不继承本进程的标准输出。否则 PS 冷启动后一直握着管道，
+            // `adobe ps ... | 下一条命令` 或 adobe flow 会等到 PS 退出才结束。
+            using(Process.Start(new ProcessStartInfo(Ps,Quote(input)){UseShellExecute=true})){}
+        }else{
+            Need(!File.Exists(input)&&Directory.GetFiles(Root,"*.running").Length==0,"上一条请求仍在处理中，请检查应用。");
+            File.WriteAllText(stem+".in",Json.Encode(q),new UTF8Encoding(false));
+            File.Move(stem+".in",input);
+        }
+        // 查找进程约 20 ms，只在请求 1.5 秒内未被扩展认领时检查一次，正常请求不再付这笔开销。
+        bool checkedProcess=script;
+        try{
+            var nextBridgeCheck=3000L;
+            while(clock.Elapsed.TotalSeconds<(action=="batch"?3600:action=="render"||action=="export"?1800:action=="action"?600:(action=="import"?600:(action=="open"||action=="subject"||action=="save-as"||action=="psd")?120:claimSeconds+2))){
+                if(!checkedProcess&&clock.ElapsedMilliseconds>1500&&File.Exists(input)){
+                    checkedProcess=true;
+                    Need(Process.GetProcessesByName(module=="ps"?"Photoshop":module=="br"?"Adobe Bridge":module=="ae"?"AfterFX":module=="au"?"Adobe Audition":module=="me"?"Adobe Media Encoder":"Adobe Premiere Pro").Length>0,"请先打开 "+module+"。");
+                }
+                if(module=="br" && clock.ElapsedMilliseconds>=nextBridgeCheck && File.Exists(input)){
+                    nextBridgeCheck=clock.ElapsedMilliseconds+2000;
+                    if(BridgeBlocked())throw new InvalidOperationException("Bridge 主窗口已禁用，请检查并处理启动脚本提示或其他模态对话框，再重试。");
+                }
+                if(!script && clock.Elapsed.TotalSeconds>=claimSeconds && File.Exists(input))
+                    throw new TimeoutException(module+" CEP 未认领请求，请检查扩展清单和启动状态。");
+                if(File.Exists(output)&&!File.Exists(stem+".running")){
+                    string raw;
+                    try{raw=File.ReadAllText(output).TrimStart('\ufeff').Trim();}
+                    catch(IOException){Thread.Sleep(10);continue;}
+                    if(raw.EndsWith("}")){
+                        Map result;
+                        try{result=Json.Parse(raw);}
+                        catch(FormatException e){
+                            if(script){Thread.Sleep(10);continue;}
+                            throw new IOException(module+": "+e.Message);
+                        }
+                        if(result.ContainsKey("error"))throw new IOException(result["error"].ToString());
+                        return result;
+                    }
+                    if(!script)throw new IOException(module+": "+raw.Substring(0,Math.Min(raw.Length,160)));
+                }
+                Thread.Sleep(15);
+            }
+            throw new TimeoutException(ps?"Photoshop 未回复，请检查对话框。":"应用未回复，请检查弹窗或在扩展菜单打开 Adobe CLI。");
+        } finally {
+            foreach(var f in new[]{input,output})try{if(File.Exists(f))File.Delete(f);}catch(IOException){}
+        }
+    }
+// 写入类命令统一给出 outputs：本次实际写出的文件，供脚本或下一步直接使用。
+    static readonly Dictionary<string,string> OutputField=new Dictionary<string,string>{
+        {"ps.export","file"},{"ps.psd","file"},{"ae.frame","output"},{"ae.save-as","saved"},
+        {"ae.render","rendered"},{"pr.export","output"},{"pr.save","saved"}
+    };
+    static object WithOutputs(string key,object result){
+        var map=result as Map;
+        if(map==null||map.ContainsKey("outputs")||map.ContainsKey("preview"))return result;
+        if(key=="ps.batch"){
+            var rows=Json.Get(map,"results") as System.Collections.IList;
+            map["outputs"]=rows==null?new List<object>():rows.Cast<object>().Select(r=>r as Map).Where(r=>r!=null&&Field(r,"file")!="").Select(r=>(object)Field(r,"file")).ToList();
+        }else if(OutputField.ContainsKey(key)&&Field(map,OutputField[key])!=""){
+            map["outputs"]=new List<object>{Field(map,OutputField[key])};
+        }
+        return map;
+    }
+    static string Field(Map m,string key){return m.ContainsKey(key)?Convert.ToString(m[key]):"";}
+    // adobe pr import 文件... [--files 清单|-]：一次请求导入多个文件，已在工程里的文件跳过，避免重复素材。
+    const int ImportLimit=500;
+    static object PrImport(List<string> a,bool apply){
+        var files=new List<string>();
+        int k=a.IndexOf("--files");
+        if(k>=0){
+            Need(k+1<a.Count,"adobe pr import 文件... [--files 清单|-]");
+            files.AddRange(ReadFileList(a[k+1]));a.RemoveRange(k,2);
+        }
+        foreach(var f in a){Need(!f.StartsWith("--")&&!String.IsNullOrWhiteSpace(f),"未知选项 "+f);files.Add(Path.GetFullPath(f));}
+        files=files.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        Need(files.Count>0,"需要至少一个媒体文件。");
+        Need(files.Count<=ImportLimit,"一次最多导入 "+ImportLimit+" 个文件，请分批。");
+        var missing=files.Where(f=>!File.Exists(f)).Select(Path.GetFileName).ToArray();
+        Need(missing.Length==0,"输入文件不存在："+String.Join(", ",missing.Take(5)));
+        var status=Call(false,"status");
+        Need(Field(status,"path")!="","请打开已保存的工程。");
+        if(!apply)return new {preview=true,action="import",count=files.Count,files,target=status};
+        return Call(false,"import",files[0],"",0,Field(status,"path"),"","pr",files.ToArray());
+    }
+    static object Execute(bool ps,string[] argv){
+        string op=argv[0];
+        var a=argv.Skip(1).ToList();
+        bool apply=a.Remove("--apply");
+        string[] reads=ps?new[]{"status","docs","layers"}:new[]{"status","sequences","bins","timeline"};
+        if(reads.Contains(op)){
+            Need(!apply&&a.Count==0,"查询不接受额外参数。");
+            if(op=="bins")Need(Field(Call(false,"status"),"project")!="","请先打开 Premiere 工程。");
+            return Call(ps,op);
+        }
+        if(!ps&&op=="inspect"){Need(!apply&&a.Count==1,"adobe pr inspect <工程.prproj>");return Inspect(a[0]);}
+        var writes=ps?new[]{"show","hide","open","export"}:new[]{"import","marker"};
+        Need(writes.Contains(op),"未知操作，请运行 adobe --help。");
+        if(!ps&&op=="import")return PrImport(a,apply);
+        int width=0;
+        if(op=="export"&&a.Count==3&&a[1]=="--width"){
+            Need(int.TryParse(a[2],out width)&&width>=1&&width<=30000,"宽度必须为 1 至 30000 像素。");a.RemoveRange(1,2);
+        }
+        Need(a.Count==1&&!String.IsNullOrWhiteSpace(a[0]),"需要一个文件路径、图层 ID 或标记名。");
+        string v=a[0];
+        if(op=="export"||op=="open"||op=="import"){
+            v=Path.GetFullPath(v);
+            if(op=="export"){
+                Need(new[]{".jpg",".jpeg",".png"}.Contains(Path.GetExtension(v).ToLowerInvariant()),"仅支持 JPEG 或 PNG。");
+                Need(!File.Exists(v)&&Directory.Exists(Path.GetDirectoryName(v)),"输出文件已存在或目录不存在。");
+            }else{
+                Need(File.Exists(v),"输入文件不存在。");
+                if(op=="open")Need(new[]{".psd",".psb",".tif",".tiff",".jpg",".jpeg",".png",".webp",".bmp"}.Contains(Path.GetExtension(v).ToLowerInvariant()),"不支持此图像格式。");
+            }
+        }
+        if(op=="show"||op=="hide"){int layer;Need(int.TryParse(v,out layer)&&layer>0,"需要正整数图层 ID。");}
+        var status=Call(ps,"status");
+        string doc=ps&&status["active"] is Map?Field((Map)status["active"],"id"):"";
+        if(ps&&op!="open")Need(doc!="","没有活动文档。");
+        if(!ps)Need(Field(status,"path")!=""&&(op!="marker"||Field(status,"sequenceId")!=""),"请打开已保存的工程，添加标记时还需激活序列。");
+        if(!apply)return new {preview=true,action=op,value=v,width,target=status};
+        return Call(ps,op,v,doc,width,Field(status,"path"),Field(status,"sequenceId"));
+    }
+    static string AllHelp {get{return String.Join(Environment.NewLine,Help+ExtraHelp,DesignHelp,AudioHelp,RawHelp,PdfPlusHelp,IedtHelp);}}
+    static object Dispatch(string app,string[] av){
+        switch(app){
+            case "iedt":return Iedt(app,av);
+            case "ai":case "id":return Design(app,av);
+            case "au":return Audio(app,av);
+            case "acr":return Raw(app,av);
+            case "pdf":if(!Specs.ContainsKey("pdf."+av[0]))return PdfPlus(app,av);break;
+        }
+        bool extra=Specs.ContainsKey(app+"."+av[0])||!(app=="pr"||app=="ps");
+        return WithOutputs(app+"."+av[0],extra?Extra(app,av):Execute(app=="ps",av));
+    }
+    [STAThread] static int Main(string[] argv){
+        Console.OutputEncoding=new UTF8Encoding(false);
+        try{
+            if(argv.Length==0||argv[0]=="--help"||argv[0]=="help"||argv[0]=="-h"){Console.WriteLine(AllHelp);return 0;}
+            string app=argv[0];
+            if(app=="--version"){Console.WriteLine(Version);return 0;}
+            if(app=="lr")return Lightroom(argv.Skip(1).ToArray());
+            if(app=="cc"){
+                if(argv.Length==1||argv[1]=="--help"){Console.WriteLine(AllHelp);return 0;}
+                var cc=Cc(argv.Skip(1).ToArray());
+                Console.WriteLine(Json.Encode(cc));
+                return cc is Map && true.Equals(Json.Get((Map)cc,"timedOut"))?1:0;
+            }
+            if(app=="doctor"){
+                if(argv.Skip(1).Any(a=>a=="--backends")){
+                    Need(argv.Length==2,"adobe doctor [--backends]");
+                    Console.WriteLine(Json.Encode(new {version=Version,backends=new Map{
+                        {"cep",new {installed=File.Exists(Path.Combine(Root,@"..\Adobe\CEP\extensions\io.github.kkraymei.adobecli\bus.js")),photoshopReady=PsBridgeReady()}},
+                        {"uxp",UxpHealth()}}}));
+                    return 0;
+                }
+                Console.WriteLine(Json.Encode(new {version=Version,
+                    au=File.Exists(Path.Combine(Programs,@"Adobe Audition 2026\Adobe Audition.exe")),
+                    ai=Type.GetTypeFromProgID("Illustrator.Application")!=null,
+                    id=Type.GetTypeFromProgID("InDesign.Application")!=null,
+                    acr=File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFiles),@"Adobe\Plug-Ins\CC\File Formats\Camera Raw.8bi")),
+                    lr=File.Exists(Lr),ps=File.Exists(Ps),pr=File.Exists(Pr),
+                    ae=File.Exists(Path.Combine(Programs,@"Adobe After Effects 2026\Support Files\AfterFX.exe")),me=File.Exists(Path.Combine(MeDir,"Adobe Media Encoder.exe")),br=File.Exists(Br),pdf=Type.GetTypeFromProgID("AcroExch.PDDoc")!=null,premiereBridge=File.Exists(Path.Combine(Root,@"..\Adobe\CEP\extensions\io.github.kkraymei.adobecli\bus.js"))}));
+                return 0;
+            }
+            if(app=="uxp")return UxpCommand(argv.Skip(1).ToArray());
+            if(app=="flow")return Flow(argv.Skip(1).ToArray());
+            Need(FlowApps.Contains(app),"使用 adobe --help 查看命令。");
+            var forward=new List<string>();
+            if(app=="ps"){
+                for(int i=1;i<argv.Length;i++){
+                    string mode=null;
+                    if(argv[i]=="--backend"){
+                        Need(i+1<argv.Length,"--backend 需要 cep 或 uxp。");
+                        mode=argv[++i];
+                    }else if(argv[i].StartsWith("--backend=",StringComparison.Ordinal)){
+                        mode=argv[i].Substring("--backend=".Length);
+                    }
+                    if(mode==null){forward.Add(argv[i]);continue;}
+                    mode=mode.ToLowerInvariant();
+                    Need(mode=="cep"||mode=="uxp","--backend 只支持 cep 或 uxp。");
+                    UseUxpBackend=mode=="uxp";
+                }
+            }else forward.AddRange(argv.Skip(1));
+            if(forward.Count==0||forward[0]=="--help"){Console.WriteLine(AllHelp);return 0;}
+            Directory.CreateDirectory(Root);
+            using(var mutex=new FileStream(Path.Combine(Root,app+".lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None)){
+                var av=forward.ToArray();
+                var result=Dispatch(app,av);
+                Console.WriteLine(Json.Encode(result));
+                // 批处理部分失败时返回 3，与 lr 的"可能部分完成"一致。
+                var map=result as Map;
+                if(map!=null&&map.ContainsKey("partial")&&true.Equals(map["partial"]))return 3;
+            }
+            return 0;
+        }catch(Exception e){
+            Console.Error.WriteLine(Json.Encode(new {error=e.Message}));return e is ArgumentException?2:1;
+        }
+    }
+}
+

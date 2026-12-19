@@ -1,0 +1,242 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.IO;
+using System.Text;
+using Map = System.Collections.Generic.Dictionary<string, object>;
+
+internal static partial class Cli {
+    public const string Version = "2.1.0";
+    const string Help = @"lr 2.1.0 | Lightroom Classic 本地命令行
+  lr tools [NAME] | lr call NAME [--file params.json] [--apply]
+  lr workflow steps.json [--apply]   写入工作流默认只预览
+  lr review --ids 12,34 | --selected --expect 2
+  lr auto --ids 12,34 --mode tone|wb|both [--apply]
+  lr status                                  当前目录和版本
+  lr selected [--limit 100] [--offset 0]     无选择时可能返回整个胶片栏
+  lr search --filename IMG [--rating 4] [--camera 型号] [--folder 路径]
+  lr preset list [--query 名称] [--folder 分组] [--refresh]  列表缓存 60 秒
+  lr develop --selected --exposure 0.5 --contrast 20
+  lr rate --ids 12,34 --rating 5 [--flag pick|reject|none]
+  lr preset apply ""预设名称"" --selected [--folder 分组]
+  lr preset apply --uuid 预设UUID --selected
+  lr export --selected --output D:\Photos [--quality 95] [--format jpeg|png|tiff|original]
+调色参数为绝对值。exposure 范围 -5 至 5，其余范围 -100 至 100
+  --contrast --highlights --shadows --whites --blacks --texture
+  --clarity --dehaze --vibrance --saturation
+写入默认仅预览。指定 --ids 或 --selected 二选一。执行时追加 --apply
+选区执行必须同时指定 --expect 张数。导出跳过同名文件。
+  lr develop --selected --expect 3 --exposure 0.5 --apply
+分页查询支持 --limit 和 --offset。连接命令支持 --timeout 秒 (5-1800)。
+结果为 JSON，错误输出到 stderr。lr --version 显示版本。";
+    static readonly string[] Sliders = {"Exposure2012","Contrast2012","Highlights2012","Shadows2012",
+        "Whites2012","Blacks2012","Texture","Clarity2012","Dehaze","Vibrance","Saturation"};
+    static void Check(bool ok, string message) { if (!ok) throw new ArgumentException(message); }
+    static int Number(string s, int min, int max, string key) {
+        int value;
+        Check(Int32.TryParse(s,NumberStyles.None,CultureInfo.InvariantCulture,out value)
+            && value>=min && value<=max, key+" 范围 "+min+" 至 "+max+"，需要整数。");
+        return value;
+    }
+    static string Choice(string s, string valid) {
+        Check(valid.Split(' ').Contains(s), "参数需为 "+valid);
+        return s;
+    }
+    static Dictionary<string,string> Options(Queue<string> q) {
+        var o = new Dictionary<string,string>();
+        while (q.Count>0) {
+            var key=q.Dequeue();
+            Check(key.StartsWith("--") && key.Length>2 && !o.ContainsKey(key), "无效或重复的参数 "+key);
+            if (key=="--selected" || key=="--apply" || key=="--refresh") o.Add(key,"true");
+            else {
+                Check(q.Count>0 && !q.Peek().StartsWith("--") && !String.IsNullOrWhiteSpace(q.Peek()),key+" 缺少值。");
+                o.Add(key,q.Dequeue());
+            }
+        }
+        return o;
+    }
+    static string Take(Dictionary<string,string> o, string key, string fallback=null) {
+        string v;
+        if (!o.TryGetValue(key,out v)) return fallback;
+        o.Remove(key);
+        return v;
+    }
+    static void End(Dictionary<string,string> o) {
+        Check(o.Count==0,"未识别或不适用的参数 "+String.Join(" ",o.Keys));
+    }
+    static Map Read(string op, Dictionary<string,string> o, Bridge lr) {
+        var args=new Map();
+        if(op=="status") { End(o); return lr.Call("get_catalog_info",args); }
+        var name="get_selected_photos";
+        if (op=="search" || op=="preset list") {
+            bool search=op=="search";
+            name=search?"search_photos":"list_develop_presets";
+            foreach(string key in (search?"filename camera folder rating":"query folder").Split(' ')) {
+                var v=Take(o,"--"+key);
+                if (v!=null) args[key]=key=="rating"?(object)Number(v,0,5,key):v;
+            }
+            Check(!search || args.Count>0,"search 需要至少一个过滤条件。");
+            // Ask the plugin to re-read presets instead of using its 60-second list cache.
+            if(!search && Take(o,"--refresh")!=null) args["refresh"]=true;
+        }
+        args["limit"]=Number(Take(o,"--limit","100"),1,1000,"--limit");
+        args["offset"]=Number(Take(o,"--offset","0"),0,Int32.MaxValue,"--offset");
+        End(o);
+        return lr.Call(name,args);
+    }
+    static string Operation(string op, Dictionary<string,string> o, string preset, Map args) {
+        if(op=="auto"){
+            var mode=Choice(Take(o,"--mode","tone"),"tone wb both");
+            args["tone"]=mode!="wb";args["white_balance"]=mode!="tone";return "apply_auto_adjustments";
+        }
+        if (op=="develop") {
+            foreach (var key in Sliders) {
+                var flag="--"+key.Replace("2012","").ToLowerInvariant();
+                var v=Take(o,flag);
+                if(v==null) continue;
+                decimal n;
+                int max=key=="Exposure2012"?5:100;
+                Check(Decimal.TryParse(v,NumberStyles.AllowLeadingSign|NumberStyles.AllowDecimalPoint,
+                    CultureInfo.InvariantCulture,out n) && n>=-max && n<=max,flag+" 范围 -"+max+" 至 "+max);
+                args[key]=n;
+            }
+            Check(args.Count>0,"请指定调色参数。");
+            return "set_develop_settings";
+        }
+        if (op=="rate") {
+            if(o.ContainsKey("--rating")) args["rating"]=Number(Take(o,"--rating"),0,5,"--rating");
+            if(o.ContainsKey("--flag")) args["flag"]=Choice(Take(o,"--flag"),"pick reject none");
+            Check(args.Count>0,"请指定 --rating 或 --flag。");
+            return "set_rating_and_flag";
+        }
+        if (op=="preset apply") {
+            var uuid=Take(o,"--uuid");
+            Check((uuid==null) != String.IsNullOrWhiteSpace(preset),"指定预设名称或 --uuid，二选一。");
+            if(uuid!=null) args["preset_uuid"]=uuid;
+            else {
+                args["preset_name"]=preset;
+                if(o.ContainsKey("--folder")) args["preset_folder"]=Take(o,"--folder");
+            }
+            return "apply_develop_preset";
+        }
+        Check(op=="export","未知命令 "+op+"，请运行 lr --help。");
+        var output=Take(o,"--output");
+        Check(output!=null,"导出需要 --output 文件夹。");
+        var path=Path.GetFullPath(output);
+        Check(!File.Exists(path),"输出必须是目录。");
+        args["destination"]=path;
+        args["on_existing"]="skip";
+        args["format"]=Choice(Take(o,"--format","jpeg"),"jpeg png tiff original");
+        if(o.ContainsKey("--quality")) {
+            Check((string)args["format"]=="jpeg","只有 JPEG 支持 --quality。");
+            args["quality"]=Number(Take(o,"--quality"),0,100,"--quality");
+        }
+        return "export_photos";
+    }
+    static List<string> Selected(Bridge lr,int? expected) {
+        var ids=new List<string>();
+        int total=-1;
+        do {
+            var page=lr.Call("get_selected_photos",new {offset=ids.Count,limit=500});
+            var n=Convert.ToInt32(page["count"]);
+            Check(n>0,"没有可用照片。");
+            Check(!expected.HasValue || expected==n,"期望 "+expected+" 张，实际 "+n+" 张。未写入。");
+            Check(total<0 || total==n,"读取期间选区数量变化，请重试。");
+            total=n;
+            var photos=(IList)page["photos"];
+            Check(photos.Count>0 && ids.Count+photos.Count<=total,"选区分页异常。");
+            foreach(Map photo in photos) ids.Add(photo["id"].ToString());
+        } while (ids.Count<total);
+        return ids;
+    }
+    internal static bool NonEmpty(object data) {
+        if (data==null) return false;
+        if(data is ICollection) return ((ICollection)data).Count>0;
+        return data.ToString()!="0" && !false.Equals(data);
+    }
+    static int Write(string op, Dictionary<string,string> o, string preset, Bridge lr) {
+        var args=new Map();
+        var tool=Operation(op,o,preset,args);
+        var raw=Take(o,"--ids");
+        bool selected=Take(o,"--selected")!=null, apply=Take(o,"--apply")!=null;
+        Check(selected != (raw!=null),"请指定 --ids 或 --selected，二选一。");
+        int? expected=null;
+        if(o.ContainsKey("--expect")) expected=Number(Take(o,"--expect"),1,Int32.MaxValue,"--expect");
+        Check(!selected || !apply || expected.HasValue,"执行选区操作前请用 --expect 指定照片数量。");
+        End(o);
+        if(selected) Console.Error.WriteLine("提醒：无明确选区时 Lightroom 可能返回整个胶片栏。");
+        string path=null;
+        if(apply && selected) {
+            path=Json.Get(lr.Call("get_catalog_info",new {}),"path") as string;
+            Check(!String.IsNullOrEmpty(path),"无法确定当前目录。");
+        }
+        var ids=selected?Selected(lr,expected):raw.Split(',').Select(x=>x.Trim()).ToList();
+        Check(ids.All(x=>System.Text.RegularExpressions.Regex.IsMatch(x,@"\A[1-9][0-9]*\z"))
+            && ids.Distinct().Count()==ids.Count,"照片 ID 必须为不重复的正整数。");
+        Check(!expected.HasValue || expected==ids.Count,"照片数量与 --expect 不符。");
+        int size=(op=="develop"||op=="auto")?100:1000;
+        if (!apply) {
+            Console.WriteLine(Json.Encode(new {preview=true,tool,count=ids.Count,batches=(ids.Count+size-1)/size,ids,parameters=args}));
+            return 0;
+        }
+        var reports=new List<Map>();
+        if(!selected) path=Json.Get(lr.Call("get_catalog_info",new {}),"path") as string;
+        Check(!String.IsNullOrEmpty(path),"无法确定当前目录。");
+        for(int i=0;i<ids.Count;i+=size) {
+            var batch=ids.GetRange(i,Math.Min(size,ids.Count-i));
+            try {
+                var request=new Map();
+                if(op=="develop") request["items"]=batch.Select(id=>new {photo_id=id,settings=args}).ToArray();
+                else { request=new Map(args); request["photo_ids"]=batch; }
+                // The plugin checks the catalog path itself before running each batch.
+                var result=lr.Call(tool,request,path);
+                reports.Add(result);
+                if(!true.Equals(Json.Get(result,"success")) ||
+                    new[]{"missing","failed","skipped","ai_update_failed","cancelled"}.Any(k=>NonEmpty(Json.Get(result,k))))
+                    throw new IOException("本批有缺失、跳过或未成功的项目。");
+            } catch(Exception e) {
+                Console.WriteLine(Json.Encode(new {success=false,completedBeforeBatch=i,batchIds=batch,reports}));
+                Console.Error.WriteLine(e.Message+" 已停止，当前批次可能已部分生效，请检查后再执行。");
+                return 3;
+            }
+        }
+        Console.WriteLine(Json.Encode(new {success=true,tool,count=ids.Count,reports}));
+        return 0;
+    }
+    static int Main(string[] argv) {
+        Console.OutputEncoding=new UTF8Encoding(false);
+        System.Threading.Thread.CurrentThread.CurrentCulture = CultureInfo.InvariantCulture;
+        try {
+            var q=new Queue<string>(argv);
+            if(q.Count==0 || q.Contains("--help") || q.Peek()=="help" || q.Peek()=="-h") {
+                Console.WriteLine(Help); return 0;
+            }
+            if(new[]{"tools","call","workflow"}.Contains(q.Peek()))return Tools.Run(argv); string op=q.Dequeue(), preset=null;
+            if(op=="--version") { Console.WriteLine(Version); return 0; }
+            if(op=="preset") {
+                Check(q.Count>0,"请指定 preset list 或 preset apply。");
+                op+=" "+q.Dequeue();
+                if(op=="preset apply" && q.Count>0 && !q.Peek().StartsWith("--")) preset=q.Dequeue();
+            }
+            var o=Options(q);
+            int seconds=Number(Take(o,"--timeout",op=="export"?"600":op=="auto"?"300":"60"),5,1800,"--timeout");
+            using(var lr=new Bridge(seconds)) {
+                if(op=="review")return Review(o,lr);
+                if(new[]{"status","selected","search","preset list"}.Contains(op)) {
+                    Console.WriteLine(Json.Encode(Read(op,o,lr))); return 0;
+                }
+                return Write(op,o,preset,lr);
+            }
+        } catch(ArgumentException e) {
+            Console.Error.WriteLine(e.Message); return 2;
+        } catch(Exception e) {
+            Console.Error.WriteLine(e.GetBaseException().Message+" 请确认 Lightroom Classic 已打开目录，增效工具管理器中 LRCCli 2 已启动。");
+            return 1;
+        }
+    }
+}
+
+
+
