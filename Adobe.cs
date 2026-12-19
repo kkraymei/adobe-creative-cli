@@ -16,7 +16,7 @@ using Map=System.Collections.Generic.Dictionary<string,object>;
 [assembly: System.Reflection.AssemblyInformationalVersion(Adobe.Version)]
 
 partial class Adobe {
-    internal const string Version="2.2.1";
+    internal const string Version="2.2.2";
     const string Help="Adobe CLI "+Version+@" · Windows
   adobe doctor                        检查应用与命令路径
   adobe cc list | versions | status | plugins | doctor
@@ -267,9 +267,9 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
             case "ai":case "id":return Design(app,av);
             case "au":return Audio(app,av);
             case "acr":return Raw(app,av);
-            case "pdf":if(!Specs.ContainsKey("pdf."+av[0]))return PdfPlus(app,av);break;
+            case "pdf":if(!IsExtraCommand("pdf."+av[0]))return PdfPlus(app,av);break;
         }
-        bool extra=Specs.ContainsKey(app+"."+av[0])||!(app=="pr"||app=="ps");
+        bool extra=IsExtraCommand(app+"."+av[0])||!(app=="pr"||app=="ps");
         return WithOutputs(app+"."+av[0],extra?Extra(app,av):Execute(app=="ps",av));
     }
     [STAThread] static int Main(string[] argv){

@@ -8,7 +8,7 @@ using System.Threading;
 using Map=System.Collections.Generic.Dictionary<string,object>;
 
 partial class Adobe {
-    // Decide which host (if any) one expanded Flow step needs, then wait at most 60 seconds.
+    // 按 Advanced.cs 的统一命令目录决定宿主；本函数只执行各 CommandFlow 策略，不再按操作名维护副本。
     static Map FlowDependency(List<string> args,int timeoutMs,bool checkOnly,bool apply,bool recover=false){
         string app=args[0];
         string backend=CcHosts.Contains(app)?"cep":"native";
@@ -32,80 +32,73 @@ partial class Adobe {
         if(op.Length==0||FlowReadyHelp(op))return FlowReadyResult(app,backend,true,false,0,"offline");
         bool execute=apply;
 
-        switch(app){
-            case "ps":
-                if(backend=="uxp"&&!new[]{"status","docs","layers","export"}.Contains(op))
-                    return FlowReadyResult(app,backend,false,true,0,"unsupported-uxp-action");
-                if(op=="batch"&&!execute&&!cmd.Contains("--action"))
-                    return FlowReadyResult(app,backend,true,false,0,"offline-batch-preview");
+        // UXP 只覆盖 PS 的部分只读操作和 export；其余动作即使预览也不能使用该后端。
+        if(app=="ps"&&backend=="uxp"&&!new[]{"status","docs","layers","export"}.Contains(op))
+            return FlowReadyResult(app,backend,false,true,0,"unsupported-uxp-action");
+
+        CommandDef def;
+        if(!CommandMap.TryGetValue(app+"."+op,out def))return FlowDependencyUnlisted(app,backend,execute,timeoutMs,checkOnly,recover);
+        switch(def.Flow){
+            case CommandFlow.Offline:
+                return FlowReadyResult(app,backend,true,false,0,"offline");
+            case CommandFlow.OfflinePreviewAware:
+                return FlowReadyResult(app,backend,true,false,0,execute?"offline":"offline-preview");
+            case CommandFlow.Host:
                 return FlowReadyCep(app,backend,timeoutMs,checkOnly,false,recover);
+            case CommandFlow.HostOptional:
+                return FlowReadyCep(app,backend,timeoutMs,checkOnly,true,recover);
+            case CommandFlow.PreviewOrHost:
+                if(!execute)return FlowReadyResult(app,backend,true,false,0,"offline-preview");
+                return FlowReadyCep(app,backend,timeoutMs,checkOnly,false,recover);
+            case CommandFlow.Installed:
+                return FlowReadyInstalled(app,def.Backend??backend,app);
+            case CommandFlow.PreviewOrInstalled:
+                if(!execute)return FlowReadyResult(app,backend,true,false,0,"offline-preview");
+                return FlowReadyInstalled(app,def.Backend??backend,app);
+            case CommandFlow.PsBatch:
+                if(!execute&&!cmd.Contains("--action"))return FlowReadyResult(app,backend,true,false,0,"offline-batch-preview");
+                return FlowReadyCep(app,backend,timeoutMs,checkOnly,false,recover);
+            case CommandFlow.AcrOpen:
+                if(!execute)return FlowReadyResult(app,backend,true,false,0,"offline-preview");
+                if(!true.Equals(RawDetect()["installed"]))return FlowReadyResult(app,backend,false,true,0,"acr-not-installed");
+                return FlowReadyCep("ps","cep",timeoutMs,checkOnly,false);
+            case CommandFlow.IedtTool:
+                return FlowReadyIedt(app);
+            case CommandFlow.LrPreset:
+                string sub=cmd.Count>1?(cmd[1]??"").ToLowerInvariant():"";
+                if(sub=="list"||sub=="apply"&&(execute||cmd.Contains("--selected")))return FlowReadyInstalled(app,backend,"lr");
+                return FlowReadyResult(app,backend,true,false,0,execute?"offline":"offline-preview");
+            case CommandFlow.LrSelected:
+                if(execute||cmd.Contains("--selected"))return FlowReadyInstalled(app,backend,"lr");
+                return FlowReadyResult(app,backend,true,false,0,"offline-preview");
+            case CommandFlow.LrCall:
+                string name=cmd.Count>1?(cmd[1]??""):"";
+                bool readOnly=name.StartsWith("get_",StringComparison.Ordinal)||name.StartsWith("list_",StringComparison.Ordinal)||
+                    name=="search_photos"||name=="compare_develop_presets"||name=="summarize_develop_settings"||
+                    name=="resolve_photo_ids"||name=="find_duplicate_groups";
+                if(readOnly||execute||cmd.Contains("--selected"))return FlowReadyInstalled(app,backend,"lr");
+                return FlowReadyResult(app,backend,true,false,0,"offline-preview");
+        }
+        return FlowReadyResult(app,backend,false,false,0,"unknown-command");
+    }
 
-            case "pr":
-                if(op=="inspect")return FlowReadyResult(app,backend,true,false,0,"offline");
-                return FlowReadyCep(app,backend,timeoutMs,checkOnly,false);
-
-            case "ae":
-                return FlowReadyCep(app,backend,timeoutMs,checkOnly,false);
-
-            case "me":
-                if(op=="presets")return FlowReadyResult(app,backend,true,false,0,"offline");
-                return FlowReadyCep(app,backend,timeoutMs,checkOnly,false);
-
-            case "br":
-                if(op=="scan")return FlowReadyResult(app,backend,true,false,0,"offline");
-                if(op=="open"){
-                    if(!execute)return FlowReadyResult(app,backend,true,false,0,"offline-preview");
-                    return FlowReadyInstalled(app,"native","br");
-                }
-                // br status answers locally when Bridge is stopped; only a running host needs CEP.
-                return FlowReadyCep(app,backend,timeoutMs,checkOnly,op=="status");
-
-            case "au":
-                if(op=="formats")return FlowReadyResult(app,backend,true,false,0,"offline");
-                if(op=="status")return FlowReadyCep(app,backend,timeoutMs,checkOnly,true);
-                if(op=="documents")return FlowReadyCep(app,backend,timeoutMs,checkOnly,false);
-                if(op=="open"||op=="save"||op=="save-as"||op=="export"||op=="close"||op=="play"||op=="pause"||op=="stop"){
-                    if(!execute)return FlowReadyResult(app,backend,true,false,0,"offline-preview");
-                    return FlowReadyCep(app,backend,timeoutMs,checkOnly,false);
-                }
+    // 未知操作仍交给子进程报告参数错误；这里保留原有各应用的保守依赖判断。
+    static Map FlowDependencyUnlisted(string app,string backend,bool execute,int timeoutMs,bool checkOnly,bool recover){
+        switch(app){
+            case "ps":case "pr":case "ae":case "me":case "br":
+                return FlowReadyCep(app,backend,timeoutMs,checkOnly,false,recover);
+            case "iedt":return FlowReadyIedt(app);
+            case "lr":return FlowReadyResult(app,backend,true,false,0,execute?"offline":"offline-preview");
+            case "au":case "pdf":case "ai":case "id":case "acr":
                 return FlowReadyResult(app,backend,true,false,0,"offline");
-
-            case "pdf":
-                if(op=="status")return FlowReadyResult(app,backend,true,false,0,"offline");
-                if(op=="info"||op=="extract")return FlowReadyInstalled(app,backend,"pdf");
-                if(op=="merge"||op=="split"||op=="delete"||op=="rotate"||op=="reorder"||op=="insert"||op=="replace"||op=="metadata"){
-                    if(!execute)return FlowReadyResult(app,backend,true,false,0,"offline-preview");
-                    return FlowReadyInstalled(app,backend,"pdf");
-                }
-                return FlowReadyResult(app,backend,true,false,0,"offline");
-
-            case "lr":
-                if(!FlowReadyLr(op,cmd,execute))return FlowReadyResult(app,backend,true,false,0,execute?"offline":"offline-preview");
-                return FlowReadyInstalled(app,backend,"lr");
-
-            case "ai":
-            case "id":
-                if(op=="status"||op=="documents"||op=="docs")return FlowReadyResult(app,backend,true,false,0,"offline");
-                if(op=="new"||op=="text"||op=="add-text"||op=="add"||op=="export"||op=="save"){
-                    if(!execute)return FlowReadyResult(app,backend,true,false,0,"offline-preview");
-                    return FlowReadyInstalled(app,backend,app);
-                }
-                return FlowReadyResult(app,backend,true,false,0,"offline");
-
-            case "acr":
-                if(op=="open"){
-                    if(!execute)return FlowReadyResult(app,backend,true,false,0,"offline-preview");
-                    if(!true.Equals(RawDetect()["installed"]))return FlowReadyResult(app,backend,false,true,0,"acr-not-installed");
-                    return FlowReadyCep("ps","cep",timeoutMs,checkOnly,false);
-                }
-                return FlowReadyResult(app,backend,true,false,0,"offline");
-
-            case "iedt":
-                string tool=Environment.GetEnvironmentVariable("IEDT_EXE")??Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,@"..\IEDT\iedt.exe"));
-                bool installed=File.Exists(tool);
-                return FlowReadyResult(app,"cli",installed,true,0,installed?"installed":"not-installed");
         }
         return FlowReadyResult(app,backend,false,false,0,"unknown-app");
+    }
+
+    static Map FlowReadyIedt(string app){
+        string tool=Environment.GetEnvironmentVariable("IEDT_EXE")??Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,@"..\IEDT\iedt.exe"));
+        bool installed=File.Exists(tool);
+        return FlowReadyResult(app,"cli",installed,true,0,installed?"installed":"not-installed");
     }
 
     static Map FlowReadyCep(string app,string backend,int timeoutMs,bool checkOnly,bool offlineWhenStopped,bool recover=false){
@@ -137,28 +130,6 @@ partial class Adobe {
         var host=FlowReadyFindApp(ccId);
         bool installed=host!=null&&host.Path!=null;
         return FlowReadyResult(app,backend,installed,true,0,installed?"installed":"not-installed");
-    }
-
-    static bool FlowReadyLr(string op,List<string> cmd,bool execute){
-        if(op=="--version"||op=="tools")return false;
-        bool selected=cmd.Contains("--selected");
-        if(op=="status"||op=="selected"||op=="search"||op=="review")return true;
-        if(op=="preset"){
-            string sub=cmd.Count>1?(cmd[1]??"").ToLowerInvariant():"";
-            if(sub=="list")return true;
-            if(sub=="apply")return execute||selected;
-            return false;
-        }
-        if(op=="auto"||op=="develop"||op=="rate"||op=="export")return execute||selected;
-        if(op=="call"){
-            string name=cmd.Count>1?(cmd[1]??""):"";
-            bool readOnly=name.StartsWith("get_",StringComparison.Ordinal)||name.StartsWith("list_",StringComparison.Ordinal)||
-                name=="search_photos"||name=="compare_develop_presets"||name=="summarize_develop_settings"||
-                name=="resolve_photo_ids"||name=="find_duplicate_groups";
-            return readOnly||execute||selected;
-        }
-        if(op=="workflow")return true;
-        return false;
     }
 
     static CcApp FlowReadyFindApp(string id){

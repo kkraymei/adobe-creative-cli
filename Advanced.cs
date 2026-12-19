@@ -29,16 +29,93 @@ adobe me status | formats | presets [关键词] | enqueue 源文件 预设.epr �
 adobe br status | selected | scan 文件夹 | open 文件夹
 adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新文件.pdf
 修改默认预览，--apply 执行。写入结果的 outputs 列出实际写出的文件，可用管道交给 --files -。轨道和片段从 1 开始。me start all 将启动整个队列。";
-    static readonly Dictionary<string,string> Specs=new Dictionary<string,string>{
-        {"ae.status","?"},{"ae.comps","?"},{"ae.layers","?i"},{"ae.comp","swwdf"},{"ae.text","is"},{"ae.fade","iid"},
-        {"ae.media","ip"},{"ae.frame","izn"},{"ae.queue","in"},{"ae.save-as","n"},{"ae.jobs","?"},{"ae.render","n"},
-        {"me.status","?"},{"me.formats","?"},{"me.enqueue","pen"},{"me.start","s"},
-        {"pr.create","sp"},{"pr.activate","s"},{"pr.append","p"},{"pr.effects","?ti"},{"pr.opacity","tio"},
-        {"pr.trim","tid"},{"pr.move","tim"},{"pr.export","ne"},{"pr.save",""},
-        {"pr.fade","tid"},{"ps.select","zzzz"},{"ps.subject",""},{"ps.mask",""},{"ps.curve","c"},{"ps.tone","bb"},{"ps.smart",""},{"ps.replace","p"},
-        {"ps.duplicate","s"},{"ps.psd","n"},{"ps.actions","?"},{"ps.action","ss"},{"ps.batch","*"},{"br.status","?"},{"br.selected","?"},{"br.open","r"},{"br.scan","?r"},
-        {"pdf.status","?"},{"pdf.info","?p"},{"pdf.extract","piin"}
-    };
+    // 每条命令只在这里登记一次：Args 供 Extra 校验参数，Flow 决定 Flow 步骤需要哪些宿主。
+    enum CommandFlow{
+        Offline,              // 本地查询或由子进程自行判断安装，不等待宿主
+        OfflinePreviewAware,  // Lightroom 的本地只读命令；预览时沿用 offline-preview
+        Host,                 // 默认宿主必须已安装并持续写入心跳
+        HostOptional,         // 宿主运行时等待心跳；未运行时命令可本地回答
+        PreviewOrHost,        // 预览在本地完成，执行前再等待宿主
+        Installed,            // 默认宿主已安装即可，由命令自行启动或使用安装
+        PreviewOrInstalled,   // 预览在本地完成，执行前核对默认宿主已安装
+        PsBatch,              // 无动作的批处理预览离线；指定动作或执行时需要 PS
+        AcrOpen,              // 预览离线；执行时先核对 Camera Raw，再等待 PS CEP
+        LrPreset,             // list 需要 LR；apply 仅在执行或 --selected 时需要 LR
+        LrSelected,           // 执行或 --selected 时需要 LR
+        LrCall,               // 只读 SDK 方法、执行或 --selected 时需要 LR
+        IedtTool              // 只核对 IEDT 可执行文件
+    }
+    sealed class CommandDef{
+        public readonly string Args;
+        public readonly bool Extra;
+        public readonly CommandFlow Flow;
+        public readonly string Backend;
+        public CommandDef(string args,bool extra,CommandFlow flow,string backend=null){Args=args;Extra=extra;Flow=flow;Backend=backend;}
+    }
+    static CommandDef Def(string args,bool extra,CommandFlow flow,string backend=null){return new CommandDef(args,extra,flow,backend);}
+    static Dictionary<string,CommandDef> BuildCommandMap(){
+        var commands=new Dictionary<string,CommandDef>(StringComparer.Ordinal);
+        Action<string,CommandDef> add=delegate(string key,CommandDef def){
+            if(commands.ContainsKey(key))throw new InvalidOperationException("命令重复登记 "+key);
+            commands.Add(key,def);
+        };
+
+        // After Effects / Media Encoder：Extra 的参数校验，执行前等待各自的 CEP 宿主。
+        add("ae.status",Def("?",true,CommandFlow.Host));add("ae.comps",Def("?",true,CommandFlow.Host));add("ae.layers",Def("?i",true,CommandFlow.Host));
+        add("ae.comp",Def("swwdf",true,CommandFlow.Host));add("ae.text",Def("is",true,CommandFlow.Host));add("ae.fade",Def("iid",true,CommandFlow.Host));
+        add("ae.media",Def("ip",true,CommandFlow.Host));add("ae.frame",Def("izn",true,CommandFlow.Host));add("ae.queue",Def("in",true,CommandFlow.Host));
+        add("ae.save-as",Def("n",true,CommandFlow.Host));add("ae.jobs",Def("?",true,CommandFlow.Host));add("ae.render",Def("n",true,CommandFlow.Host));
+        add("me.status",Def("?",true,CommandFlow.Host));add("me.formats",Def("?",true,CommandFlow.Host));add("me.presets",Def("?",true,CommandFlow.Offline));
+        add("me.enqueue",Def("pen",true,CommandFlow.Host));add("me.start",Def("s",true,CommandFlow.Host));
+
+        // Premiere Pro：Extra 命令检查参数；原生命令由 Execute/PrImport 校验。
+        add("pr.create",Def("sp",true,CommandFlow.Host));add("pr.activate",Def("s",true,CommandFlow.Host));add("pr.append",Def("p",true,CommandFlow.Host));
+        add("pr.effects",Def("?ti",true,CommandFlow.Host));add("pr.opacity",Def("tio",true,CommandFlow.Host));add("pr.trim",Def("tid",true,CommandFlow.Host));
+        add("pr.move",Def("tim",true,CommandFlow.Host));add("pr.export",Def("ne",true,CommandFlow.Host));add("pr.save",Def("",true,CommandFlow.Host));add("pr.fade",Def("tid",true,CommandFlow.Host));
+        add("pr.status",Def(null,false,CommandFlow.Host));add("pr.sequences",Def(null,false,CommandFlow.Host));add("pr.bins",Def(null,false,CommandFlow.Host));
+        add("pr.timeline",Def(null,false,CommandFlow.Host));add("pr.inspect",Def(null,false,CommandFlow.Offline));add("pr.import",Def(null,false,CommandFlow.Host));add("pr.marker",Def(null,false,CommandFlow.Host));
+
+        // Photoshop：动作、智能对象等走 Extra；基础读写走 Execute。
+        add("ps.select",Def("zzzz",true,CommandFlow.Host));add("ps.subject",Def("",true,CommandFlow.Host));add("ps.mask",Def("",true,CommandFlow.Host));
+        add("ps.curve",Def("c",true,CommandFlow.Host));add("ps.tone",Def("bb",true,CommandFlow.Host));add("ps.smart",Def("",true,CommandFlow.Host));
+        add("ps.replace",Def("p",true,CommandFlow.Host));add("ps.duplicate",Def("s",true,CommandFlow.Host));add("ps.psd",Def("n",true,CommandFlow.Host));
+        add("ps.actions",Def("?",true,CommandFlow.Host));add("ps.action",Def("ss",true,CommandFlow.Host));add("ps.batch",Def("*",true,CommandFlow.PsBatch));
+        add("ps.status",Def(null,false,CommandFlow.Host));add("ps.docs",Def(null,false,CommandFlow.Host));add("ps.layers",Def(null,false,CommandFlow.Host));
+        add("ps.open",Def(null,false,CommandFlow.Host));add("ps.export",Def(null,false,CommandFlow.Host));add("ps.show",Def(null,false,CommandFlow.Host));add("ps.hide",Def(null,false,CommandFlow.Host));
+
+        // Bridge：status/scan 可离线；open 预览离线，执行前核对安装；其余查询依赖运行中的 Bridge。
+        add("br.status",Def("?",true,CommandFlow.HostOptional));add("br.selected",Def("?",true,CommandFlow.Host));
+        add("br.open",Def("r",true,CommandFlow.PreviewOrInstalled,"native"));add("br.scan",Def("?r",true,CommandFlow.Offline));
+
+        // PDF：旧 status/info/extract 由 Extra 执行；新增的本地 PDF 操作由 PdfPlus 执行。
+        add("pdf.status",Def("?",true,CommandFlow.Offline));add("pdf.info",Def("?p",true,CommandFlow.Installed));add("pdf.extract",Def("piin",true,CommandFlow.Installed));
+        foreach(var op in new[]{"merge","split","delete","rotate","reorder","insert","replace","metadata"})add("pdf."+op,Def(null,false,CommandFlow.PreviewOrInstalled));
+
+        // Audition：formats 离线；status 在 AU 未运行时本地回答；其他写入预览离线、执行前等待 AU。
+        add("au.status",Def(null,false,CommandFlow.HostOptional));add("au.documents",Def(null,false,CommandFlow.Host));add("au.formats",Def(null,false,CommandFlow.Offline));
+        foreach(var op in new[]{"open","save","save-as","export","close","play","pause","stop"})add("au."+op,Def(null,false,CommandFlow.PreviewOrHost));
+
+        // Illustrator / InDesign：查询离线；写入预览离线，执行前核对安装。
+        foreach(var app in new[]{"ai","id"}){
+            foreach(var op in new[]{"status","documents","docs"})add(app+"."+op,Def(null,false,CommandFlow.Offline));
+            foreach(var op in new[]{"new","text","add-text","add","export","save"})add(app+"."+op,Def(null,false,CommandFlow.PreviewOrInstalled,"native"));
+        }
+
+        // Camera Raw：只有 open 需要 PS 与插件，其余操作直接读写本地文件。
+        foreach(var op in new[]{"status","detect","read","inspect","write","save","create"})add("acr."+op,Def(null,false,CommandFlow.Offline));
+        add("acr.open",Def(null,false,CommandFlow.AcrOpen));
+
+        foreach(var op in new[]{"status","read","inspect","export","preset","batch"})add("iedt."+op,Def(null,false,CommandFlow.IedtTool));
+
+        // Lightroom 的 lr.exe 自带参数校验；这里登记哪些操作需要已安装的 Lightroom。
+        add("lr.--version",Def(null,false,CommandFlow.OfflinePreviewAware));add("lr.tools",Def(null,false,CommandFlow.OfflinePreviewAware));
+        foreach(var op in new[]{"status","selected","search","review","workflow"})add("lr."+op,Def(null,false,CommandFlow.Installed));
+        add("lr.preset",Def(null,false,CommandFlow.LrPreset));add("lr.call",Def(null,false,CommandFlow.LrCall));
+        foreach(var op in new[]{"auto","develop","rate","export"})add("lr."+op,Def(null,false,CommandFlow.LrSelected));
+        return commands;
+    }
+    static readonly Dictionary<string,CommandDef> CommandMap=BuildCommandMap();
+    static bool IsExtraCommand(string key){CommandDef def;return CommandMap.TryGetValue(key,out def)&&def.Extra;}
     static void ValidateArg(char key,ref string value){
         Need(!String.IsNullOrWhiteSpace(value)&&value.IndexOf('\0')<0,"参数为空。");
         if(key=='s')return;
@@ -63,6 +140,8 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         var values=argv.Skip(1).ToList();
         bool apply=values.Remove("--apply");
         var x=values.ToArray();
+        CommandDef def;
+        Need(CommandMap.TryGetValue(key,out def)&&def.Extra,"未知操作 "+key);
         if(key=="me.presets"){
             Need(!apply&&x.Length<=1,"me presets [名称]");
             string meDir=MeDir;
@@ -70,9 +149,8 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
             var p=Directory.GetFiles(Path.Combine(meDir,"MediaIO","systempresets"),"*.epr",SearchOption.AllDirectories);
             return new {presets=p.Where(f=>x.Length==0||Path.GetFileName(f).IndexOf(x[0],StringComparison.OrdinalIgnoreCase)>=0).OrderBy(f=>f).ToArray()};
         }
-        Need(Specs.ContainsKey(key),"未知操作 "+key);
         if(key=="ps.batch")return PsBatch(x,apply);
-        string spec=Specs[key];bool read=spec.StartsWith("?");
+        string spec=def.Args;bool read=spec.StartsWith("?");
         if(read)spec=spec.Substring(1);
         Need(!apply||!read,"查询不需要 --apply。");
         Need(x.Length==spec.Length||key=="pr.create"&&x.Length>2,"参数数量不符。请查看 adobe --help");
