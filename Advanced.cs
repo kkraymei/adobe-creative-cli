@@ -8,8 +8,8 @@ using System.Runtime.InteropServices;
 using Map=System.Collections.Generic.Dictionary<string,object>;
 partial class Adobe {
     static readonly string Programs=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"Adobe");
-    static readonly string MeDir=Path.Combine(Programs,"Adobe Media Encoder 2026");
-    static readonly string Br=Path.Combine(Programs,"Adobe Bridge 2026","Adobe Bridge.exe");
+    static string MeDir {get{string exe=InstalledApp("me");return exe==null?null:Path.GetDirectoryName(exe);}}
+    static string Br {get{return InstalledApp("br");}}
     const string ExtraHelp=@"
 adobe ps --backend uxp status|docs|layers|export ...   实验性 UXP 通道（仅 PS，默认仍为 cep）
 adobe doctor --backends                 查看 CEP 与 UXP 后端安装及就绪状态
@@ -65,7 +65,9 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         var x=values.ToArray();
         if(key=="me.presets"){
             Need(!apply&&x.Length<=1,"me presets [名称]");
-            var p=Directory.GetFiles(Path.Combine(MeDir,"MediaIO","systempresets"),"*.epr",SearchOption.AllDirectories);
+            string meDir=MeDir;
+            if(meDir==null)throw new InvalidOperationException("找不到 Adobe Media Encoder 安装。");
+            var p=Directory.GetFiles(Path.Combine(meDir,"MediaIO","systempresets"),"*.epr",SearchOption.AllDirectories);
             return new {presets=p.Where(f=>x.Length==0||Path.GetFileName(f).IndexOf(x[0],StringComparison.OrdinalIgnoreCase)>=0).OrderBy(f=>f).ToArray()};
         }
         Need(Specs.ContainsKey(key),"未知操作 "+key);
@@ -79,7 +81,10 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         if(ext!=null)Need(x.Last().EndsWith(ext,StringComparison.OrdinalIgnoreCase),"需要 "+ext);
         if(app=="pdf"&&op!="status")Need(x[0].EndsWith(".pdf",StringComparison.OrdinalIgnoreCase),"需要 PDF。");
         if(key=="me.start")Need(x[0]=="all","必须明确指定 all。");
-        if(key=="br.status"&&Process.GetProcessesByName("Adobe Bridge").Length==0)return new {installed=File.Exists(Br),running=false,version=FileVersionInfo.GetVersionInfo(Br).FileVersion};
+        if(key=="br.status"&&Process.GetProcessesByName("Adobe Bridge").Length==0){
+            string br=Br;
+            return new {installed=br!=null,running=false,version=br==null?null:FileVersionInfo.GetVersionInfo(br).FileVersion};
+        }
         if(key=="br.scan"){
             var files=Directory.GetFiles(x[0]);
             return new {directory=x[0],count=files.Length,formats=files.GroupBy(f=>Path.GetExtension(f).ToLowerInvariant()).Select(g=>new {extension=g.Key,count=g.Count()}).ToArray(),
@@ -88,7 +93,9 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         if(key=="br.open"){
             if(!apply)return new {preview=true,folder=x[0]};
             // ShellExecute：Bridge 不继承本进程的标准输出，管道不会被它一直占住。
-            using(var proc=Process.Start(new ProcessStartInfo(Br,Quote(x[0])){UseShellExecute=true})){}
+            string br=Br;
+            if(br==null)throw new InvalidOperationException("找不到 Adobe Bridge 安装。");
+            using(var proc=Process.Start(new ProcessStartInfo(br,Quote(x[0])){UseShellExecute=true})){}
             return new {requested=x[0]};
         }
         if(app=="pdf")return Pdf(op,x,apply);

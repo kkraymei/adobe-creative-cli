@@ -38,8 +38,12 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
     // JSON 使用 Lightroom\Bridge.cs 的 Json 编解码，避免 JavaScriptSerializer 首次加载约 35 ms。
     static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"AdobeCLI");
     static bool UseUxpBackend=false;
-    static readonly string Ps=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"Adobe","Adobe Photoshop 2026","Photoshop.exe");
-    static readonly string Pr=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"Adobe","Adobe Premiere Pro 2026","Adobe Premiere Pro.exe");
+    // 宿主路径统一经 CcCatalog 发现，避免升级年份后仍指向旧安装目录。
+    static string InstalledApp(string id){
+        var app=CcApps().FirstOrDefault(a=>a.Id==id);
+        return app==null?null:app.Path;
+    }
+    static string Ps {get{return InstalledApp("ps");}}
     static readonly string Lr=Environment.GetEnvironmentVariable("ADOBE_LR_EXE")??FindLr();
     static string FindLr(){
         string local=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Lightroom","lr.exe");
@@ -136,6 +140,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
             }
             // 用 ShellExecute 启动，Photoshop 不继承本进程的标准输出。否则 PS 冷启动后一直握着管道，
             // `adobe ps ... | 下一条命令` 或 adobe flow 会等到 PS 退出才结束。
+            if(String.IsNullOrEmpty(Ps))throw new InvalidOperationException("找不到 Photoshop 安装。");
             using(Process.Start(new ProcessStartInfo(Ps,Quote(input)){UseShellExecute=true})){}
         }else{
             Need(!File.Exists(input)&&Directory.GetFiles(Root,module+"-*.running").Length==0,"上一条 "+module+" 请求仍在处理中，请检查应用。");
@@ -288,13 +293,14 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
                         {"uxp",UxpHealth()}}}));
                     return 0;
                 }
+                var installed=new HashSet<string>(CcApps().Where(a=>a.Path!=null).Select(a=>a.Id));
                 Console.WriteLine(Json.Encode(new {version=Version,
-                    au=File.Exists(Path.Combine(Programs,@"Adobe Audition 2026\Adobe Audition.exe")),
+                    au=installed.Contains("au"),
                     ai=Type.GetTypeFromProgID("Illustrator.Application")!=null,
                     id=Type.GetTypeFromProgID("InDesign.Application")!=null,
                     acr=File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFiles),@"Adobe\Plug-Ins\CC\File Formats\Camera Raw.8bi")),
-                    lr=File.Exists(Lr),ps=File.Exists(Ps),pr=File.Exists(Pr),
-                    ae=File.Exists(Path.Combine(Programs,@"Adobe After Effects 2026\Support Files\AfterFX.exe")),me=File.Exists(Path.Combine(MeDir,"Adobe Media Encoder.exe")),br=File.Exists(Br),pdf=Type.GetTypeFromProgID("AcroExch.PDDoc")!=null,premiereBridge=File.Exists(Path.Combine(Root,@"..\Adobe\CEP\extensions\io.github.kkraymei.adobecli\bus.js"))}));
+                    lr=File.Exists(Lr),ps=installed.Contains("ps"),pr=installed.Contains("pr"),
+                    ae=installed.Contains("ae"),me=installed.Contains("me"),br=installed.Contains("br"),pdf=Type.GetTypeFromProgID("AcroExch.PDDoc")!=null,premiereBridge=File.Exists(Path.Combine(Root,@"..\Adobe\CEP\extensions\io.github.kkraymei.adobecli\bus.js"))}));
                 return 0;
             }
             if(app=="uxp")return UxpCommand(argv.Skip(1).ToArray());
