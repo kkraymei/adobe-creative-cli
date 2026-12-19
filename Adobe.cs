@@ -16,7 +16,7 @@ using Map=System.Collections.Generic.Dictionary<string,object>;
 [assembly: System.Reflection.AssemblyInformationalVersion(Adobe.Version)]
 
 partial class Adobe {
-    internal const string Version="2.3.1";
+    internal const string Version="2.3.2";
     const string Help="Adobe CLI "+Version+@" · Windows
   adobe doctor                        检查应用与命令路径
   adobe cc list | versions | status | plugins | doctor
@@ -39,7 +39,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
     // JSON 使用 Lightroom\Bridge.cs 的 Json 编解码，避免 JavaScriptSerializer 首次加载约 35 ms。
     static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"AdobeCLI");
     static bool UseUxpBackend=false;
-    const int HostDefaultRetries=2,HostMaxRetries=10,HostDefaultRetryDelayMs=200,HostMaxRetryDelayMs=5000;
+    const int HostDefaultRetries=3,HostMaxRetries=10,HostDefaultRetryDelayMs=300,HostMaxRetryDelayMs=5000;
     static int ConfiguredHostRetries=HostDefaultRetries,ConfiguredHostRetryDelayMs=HostDefaultRetryDelayMs;
     const string RetryableKey="AdobeCLI.Retryable",RetryDeliveredKey="AdobeCLI.Delivered",RetryReasonKey="AdobeCLI.RetryReason";
     const string RetryAttemptsKey="AdobeCLI.Attempts",RetryExhaustedKey="AdobeCLI.RetryExhausted",RetryStagingKey="AdobeCLI.Staging";
