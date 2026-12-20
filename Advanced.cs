@@ -65,6 +65,8 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         add("ae.comp",Def("swwdf",true,CommandFlow.Host));add("ae.text",Def("is",true,CommandFlow.Host));add("ae.fade",Def("iid",true,CommandFlow.Host));
         add("ae.media",Def("ip",true,CommandFlow.Host));add("ae.frame",Def("izn",true,CommandFlow.Host));add("ae.queue",Def("in",true,CommandFlow.Host));
         add("ae.save-as",Def("n",true,CommandFlow.Host));add("ae.jobs",Def("?",true,CommandFlow.Host));add("ae.render",Def("n",true,CommandFlow.Host));
+        // aerender 冷启动独立引擎：预览离线，执行前只核对 AE 安装，不等待 CEP 心跳。
+        add("ae.aerender",Def(null,false,CommandFlow.PreviewOrInstalled,"native"));
         add("me.status",Def("?",true,CommandFlow.Host));add("me.formats",Def("?",true,CommandFlow.Host));add("me.presets",Def("?",true,CommandFlow.Offline));
         add("me.enqueue",Def("pen",true,CommandFlow.Host));add("me.start",Def("s",true,CommandFlow.Host));
 

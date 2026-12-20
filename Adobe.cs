@@ -459,10 +459,11 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         if(!apply)return new {preview=true,action=op,value=v,width,target=status};
         return Call(ps,op,v,doc,width,Field(status,"path"),Field(status,"sequenceId"));
     }
-    static string AllHelp {get{return String.Join(Environment.NewLine,Help+ExtraHelp,DesignHelp,AudioHelp,RawHelp,PdfPlusHelp,IedtHelp);}}
+    static string AllHelp {get{return String.Join(Environment.NewLine,Help+ExtraHelp+AeRenderHelp,DesignHelp,AudioHelp,RawHelp,PdfPlusHelp,IedtHelp);}}
     static object Dispatch(string app,string[] av){
         switch(app){
             case "iedt":return Iedt(app,av);
+            case "ae":if(av[0]=="aerender")return AeRender(av);break;
             case "ai":case "id":return Design(app,av);
             case "au":return Audio(app,av);
             case "acr":return Raw(app,av);
@@ -550,7 +551,9 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
             }
             if(forward.Count==0||forward[0]=="--help"){Console.WriteLine(AllHelp);return 0;}
             Directory.CreateDirectory(Root);
-            using(var mutex=new FileStream(Path.Combine(Root,app+".lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None)){
+            // aerender 用独立引擎，不经过 AE 的 CEP 通道；单独加锁，长时间渲染不阻塞 ae status 等查询。
+            string lockName=app=="ae"&&forward[0]=="aerender"?"aerender":app;
+            using(var mutex=new FileStream(Path.Combine(Root,lockName+".lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None)){
                 var av=forward.ToArray();
                 var result=Dispatch(app,av);
                 Console.WriteLine(Json.Encode(result));
@@ -567,6 +570,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
             if(e.Data!=null&&e.Data.Contains(RetryAttemptsKey))error["attempts"]=e.Data[RetryAttemptsKey];
             if(RetryFlag(e,RetryExhaustedKey))error["retriesExhausted"]=true;
             if(e.Data!=null&&e.Data.Contains(RetryStagingKey))error["staging"]=e.Data[RetryStagingKey];
+            if(e.Data!=null&&e.Data.Contains(AeRenderLogKey))error["log"]=e.Data[AeRenderLogKey];
             if(e.Data!=null&&e.Data.Contains(RetryDialogsKey))error["dialogsDismissed"]=e.Data[RetryDialogsKey];
             Console.Error.WriteLine(Json.Encode(error));return e is ArgumentException?2:1;
         }
