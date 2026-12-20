@@ -131,6 +131,7 @@ internal static class Tools {
                         var reply=(Map)replies[k];
                         if(reply.ContainsKey("error"))throw new IOException(chunk[k]["action"]+" — "+reply["error"]);
                         var result=Json.Get(reply,"result") as Map ?? new Map{{"result",Json.Get(reply,"result")}};
+                        Photo.InspectPreviews((string)chunk[k]["action"],result);
                         Ensure(result);
                         results.Add(result);
                     }

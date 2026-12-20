@@ -45,6 +45,13 @@ internal sealed class Bridge:IDisposable {
         return Json.Get(reply,"results") as IList ?? new object[0];
     }
     object Send(Map request,string catalog,int wait,string label){
+        // Pin the first request too, before the CLI has discovered a catalog.
+        string expected=Environment.GetEnvironmentVariable("LRCLI_EXPECT_CATALOG");
+        if(!String.IsNullOrEmpty(expected)){
+            if(catalog!=null && !String.Equals(expected,catalog,StringComparison.Ordinal))
+                throw new IOException("LRCLI_EXPECT_CATALOG 与当前目录不符。");
+            catalog=expected;
+        }
         Open();
         var id=Guid.NewGuid().ToString("N");
         request["id"]=id;

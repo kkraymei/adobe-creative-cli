@@ -23,6 +23,7 @@ internal static partial class Cli {
   lr preset apply ""预设名称"" --selected [--folder 分组]
   lr preset apply --uuid 预设UUID --selected
   lr export --selected --output D:\Photos [--quality 95] [--format jpeg|png|tiff|original]
+  lr export --ids 12,34 --output D:\Photos --by-id [--format jpeg|png] [--apply]
 调色参数为绝对值。exposure 范围 -5 至 5，其余范围 -100 至 100
   --contrast --highlights --shadows --whites --blacks --texture
   --clarity --dehaze --vibrance --saturation
@@ -49,7 +50,7 @@ internal static partial class Cli {
         while (q.Count>0) {
             var key=q.Dequeue();
             Check(key.StartsWith("--") && key.Length>2 && !o.ContainsKey(key), "无效或重复的参数 "+key);
-            if (key=="--selected" || key=="--apply" || key=="--refresh") o.Add(key,"true");
+            if (key=="--selected" || key=="--apply" || key=="--refresh" || key=="--by-id") o.Add(key,"true");
             else {
                 Check(q.Count>0 && !q.Peek().StartsWith("--") && !String.IsNullOrWhiteSpace(q.Peek()),key+" 缺少值。");
                 o.Add(key,q.Dequeue());
@@ -156,9 +157,29 @@ internal static partial class Cli {
         if(data is ICollection) return ((ICollection)data).Count>0;
         return data.ToString()!="0" && !false.Equals(data);
     }
+    static void InspectExport(Map report,string folder,string format){
+        var files=Directory.GetFiles(folder);
+        if(files.Length!=1)throw new IOException("导出目录中应恰有一个文件。");
+        var file=new FileInfo(files[0]);
+        if((file.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException("拒绝验证重解析点。");
+        report["output_path"]=file.FullName;
+        using(var stream=file.OpenRead())
+        using(var image=System.Drawing.Image.FromStream(stream,false,true)){
+            var expected=format=="jpeg"?System.Drawing.Imaging.ImageFormat.Jpeg:System.Drawing.Imaging.ImageFormat.Png;
+            if(image.RawFormat.Guid!=expected.Guid)throw new IOException("导出格式不符。");
+            using(var decoded=new System.Drawing.Bitmap(image)){
+                report["width"]=decoded.Width;
+                report["height"]=decoded.Height;
+            }
+            report["bytes"]=stream.Length;
+            report["file_verified"]=true;
+        }
+    }
     static int Write(string op, Dictionary<string,string> o, string preset, Bridge lr) {
         var args=new Map();
         var tool=Operation(op,o,preset,args);
+        bool byId=op=="export" && Take(o,"--by-id")!=null;
+        if(byId)Check(new[]{"jpeg","png"}.Contains((string)args["format"]),"--by-id 仅支持 JPEG 或 PNG。");
         var raw=Take(o,"--ids");
         bool selected=Take(o,"--selected")!=null, apply=Take(o,"--apply")!=null;
         Check(selected != (raw!=null),"请指定 --ids 或 --selected，二选一。");
@@ -176,12 +197,17 @@ internal static partial class Cli {
         Check(ids.All(x=>System.Text.RegularExpressions.Regex.IsMatch(x,@"\A[1-9][0-9]*\z"))
             && ids.Distinct().Count()==ids.Count,"照片 ID 必须为不重复的正整数。");
         Check(!expected.HasValue || expected==ids.Count,"照片数量与 --expect 不符。");
-        int size=(op=="develop"||op=="auto")?100:1000;
+        int size=byId?1:(op=="develop"||op=="auto")?100:1000;
         if (!apply) {
+            if(byId){
+                Console.WriteLine(Json.Encode(new {preview=true,tool,count=ids.Count,batches=ids.Count,ids,parameters=args,by_id=true,layout="<run>/<photo_id>/"}));
+                return 0;
+            }
             Console.WriteLine(Json.Encode(new {preview=true,tool,count=ids.Count,batches=(ids.Count+size-1)/size,ids,parameters=args}));
             return 0;
         }
         var reports=new List<Map>();
+        string run=byId?Path.Combine((string)args["destination"],"lr-"+Guid.NewGuid().ToString("N")):null;
         if(!selected) path=Json.Get(lr.Call("get_catalog_info",new {}),"path") as string;
         Check(!String.IsNullOrEmpty(path),"无法确定当前目录。");
         for(int i=0;i<ids.Count;i+=size) {
@@ -190,12 +216,34 @@ internal static partial class Cli {
                 var request=new Map();
                 if(op=="develop") request["items"]=batch.Select(id=>new {photo_id=id,settings=args}).ToArray();
                 else { request=new Map(args); request["photo_ids"]=batch; }
+                if(byId){
+                    var folder=Path.Combine(run,batch[0]);
+                    if(Directory.Exists(folder))throw new IOException("目标目录已存在。");
+                    Directory.CreateDirectory(folder);
+                    request["destination"]=folder;
+                }
                 // The plugin checks the catalog path itself before running each batch.
                 var result=lr.Call(tool,request,path);
                 reports.Add(result);
+                if(op=="export"){
+                    result["requested_ids"]=batch;
+                    result["completed"]=false;
+                }
+                if(byId){
+                    result["photo_id"]=batch[0];
+                    result["output_directory"]=request["destination"];
+                    result["file_verified"]=false;
+                }
                 if(!true.Equals(Json.Get(result,"success")) ||
                     new[]{"missing","failed","skipped","ai_update_failed","cancelled"}.Any(k=>NonEmpty(Json.Get(result,k))))
                     throw new IOException("本批有缺失、跳过或未成功的项目。");
+                if(op=="export"){
+                    if(!true.Equals(Json.Get(result,"complete")) ||
+                       Convert.ToString(Json.Get(result,"exported"))!=batch.Count.ToString(CultureInfo.InvariantCulture))
+                        throw new IOException("宿主未确认全部导出，或导出数与请求数不符。");
+                    result["completed"]=true;
+                    if(byId)InspectExport(result,(string)request["destination"],(string)args["format"]);
+                }
             } catch(Exception e) {
                 Console.WriteLine(Json.Encode(new {success=false,completedBeforeBatch=i,batchIds=batch,reports}));
                 Console.Error.WriteLine(e.Message+" 已停止，当前批次可能已部分生效，请检查后再执行。");

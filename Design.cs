@@ -10,10 +10,12 @@ using Map=System.Collections.Generic.Dictionary<string,object>;
 partial class Adobe {
     const string DesignHelp=@"Adobe 设计与排版命令（Windows COM）
   adobe ai status | documents
+  adobe ai artboards [--doc 文档]
   adobe ai new <文本> [--text 文本] [--width 宽] [--height 高] [--size 字号]
   adobe ai text <文本> [--text 文本] [--doc 文档] [--size 字号]
   adobe ai export <新文件.ai|pdf|eps|svg|png|jpg|jpeg> [--doc 文档]
   adobe id status | documents
+  adobe id preflight [--doc 文档]
   adobe id new <文本> [--text 文本] [--width 宽] [--height 高] [--size 字号]
   adobe id text <文本> [--text 文本] [--doc 文档] [--size 字号]
   adobe id export <新文件.indd|idml|pdf|eps|png|jpg|jpeg> [--doc 文档]
@@ -261,6 +263,47 @@ return j({version:String(app.version),documents:Number(app.documents.length),act
         }finally{DesignRelease(connection);}
     }
 
+    const string ArtboardQuery=@"
+var boards=[],active=d.artboards.getActiveArtboardIndex();
+for(var i=0;i<d.artboards.length;i++){
+    var b=d.artboards[i],r=b.artboardRect;
+    boards.push({index:i+1,name:String(b.name),active:i===active,
+        rect:[r[0],r[1],r[2],r[3]],width:Math.abs(r[2]-r[0]),height:Math.abs(r[1]-r[3])});
+}
+return j({document:docInfo(d,app,false),unit:'pt',artboards:boards});";
+
+    const string LayoutQuery=@"
+function statuses(items){
+    var rows=[];
+    for(var i=0;i<items.length;i++){
+        var item=items[i],s=item.status;
+        rows.push({name:String(item.name),status:String(s),code:Number(s)});
+    }
+    return rows;
+}
+var frames=[],overflowCount=0,items=d.textFrames;
+for(var i=0;i<items.length;i++){
+    var f=items[i],overflow=f.overflows;
+    if(typeof overflow!=='boolean')throw new Error('Missing TextFrame.overflows');
+    if(overflow)overflowCount++;
+    frames.push({id:f.id,overflows:overflow});
+}
+return j({document:docInfo(d,app,true),textFrames:frames,overflowCount:overflowCount,
+    fonts:statuses(d.fonts),links:statuses(d.links)});";
+
+    static Map DesignInspect(string app,string selector){
+        bool ai=app=="ai";
+        var connection=DesignConnect(app,false);
+        if(connection==null)throw new InvalidOperationException(DesignProduct(app)+" 未连接，请先打开文档。");
+        try{
+            string body=DesignPickJs+"var d=pickDoc(app,"+Literal(selector)+","+(ai?"false":"true")+");"+
+                (ai?ArtboardQuery:LayoutQuery);
+            var result=DesignRun(connection,body);
+            result["app"]=app;
+            return result;
+        }finally{DesignRelease(connection);}
+    }
+
     static Map DesignDocuments(string app){
         bool running=false;
         try{running=Process.GetProcessesByName(app=="ai"?"Illustrator":"InDesign").Length>0;}catch(Exception){}
@@ -438,6 +481,11 @@ try{
             return DesignDocuments(app);
         }
 
+        if((app=="ai"&&op=="artboards")||(app=="id"&&op=="preflight")){
+            var p=DesignParse(args,new[]{"--doc"},new string[0]);
+            Need(!p.Apply&&p.Positionals.Count==0,op+" 只接受 --doc。");
+            return DesignInspect(app,DesignSelector(p));
+        }
         if(op=="new"){
             var p=DesignParse(args,new[]{"--text","--width","--height","--size"},new string[0]);
             string text=DesignTextArg(p);

@@ -95,6 +95,8 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         add("au.status",Def(null,false,CommandFlow.HostOptional));add("au.documents",Def(null,false,CommandFlow.Host));add("au.formats",Def(null,false,CommandFlow.Offline));
         foreach(var op in new[]{"open","save","save-as","export","close","play","pause","stop"})add("au."+op,Def(null,false,CommandFlow.PreviewOrHost));
 
+        add("ai.artboards",Def(null,false,CommandFlow.Offline));
+        add("id.preflight",Def(null,false,CommandFlow.Offline));
         // Illustrator / InDesign：查询离线；写入预览离线，执行前核对安装。
         foreach(var app in new[]{"ai","id"}){
             foreach(var op in new[]{"status","documents","docs"})add(app+"."+op,Def(null,false,CommandFlow.Offline));
