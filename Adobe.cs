@@ -16,7 +16,7 @@ using Map=System.Collections.Generic.Dictionary<string,object>;
 [assembly: System.Reflection.AssemblyInformationalVersion(Adobe.Version)]
 
 partial class Adobe {
-    internal const string Version="2.3.2";
+    internal const string Version="2.3.3";
     const string Help="Adobe CLI "+Version+@" · Windows
   adobe doctor                        检查应用与命令路径
   adobe cc list | versions | status | plugins | doctor
@@ -33,7 +33,7 @@ partial class Adobe {
   adobe pr marker <名称>              在当前播放头添加序列标记
   adobe flow <计划.json> [--check|--apply] [--wait-ms 毫秒] [--resume|--restart] [--set 名=值]
   adobe uxp recover [--apply] [--timeout 毫秒]  预览或恢复已运行 PS 的开发插件
-  宿主命令与 flow 支持 --retries 0..10 [--retry-delay-ms 0..5000]，默认额外重试 2 次
+  宿主命令与 flow 支持 --retries 0..10 [--retry-delay-ms 0..5000]，默认额外重试 3 次
 PS / PR 操作默认预览，追加 --apply 执行。PR 实时命令需先打开 Premiere。
 PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数见 README.md。";
     // JSON 使用 Lightroom\Bridge.cs 的 Json 编解码，避免 JavaScriptSerializer 首次加载约 35 ms。
@@ -88,6 +88,10 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
     static void HostDiscardStaging(string staging){
         if(String.IsNullOrEmpty(staging))return;
         try{if(File.Exists(staging))File.Delete(staging);}catch(IOException){}catch(UnauthorizedAccessException){}
+    }
+    static void HostDeleteFile(string path){
+        if(String.IsNullOrEmpty(path))return;
+        try{if(File.Exists(path))File.Delete(path);}catch(IOException){}catch(UnauthorizedAccessException){}
     }
     delegate bool PsWindowEnum(IntPtr hwnd,IntPtr state);
     [System.Runtime.InteropServices.DllImport("user32.dll")]
@@ -149,10 +153,12 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
             throw occupied;
         }
         try{File.Move(staging,finalPath);}
-        catch(IOException e){
-            RetryMark(e,false,true,"staging-commit-failed");
-            e.Data[RetryStagingKey]=staging;
-            throw new IOException("导出文件已完成但无法提交到目标路径，完整文件保留在 "+staging+"："+e.Message,e);
+        catch(Exception e){
+            if(!(e is IOException || e is UnauthorizedAccessException))throw;
+            IOException failure=new IOException("无法提交到目标路径，请检查暂存文件 "+staging+"："+e.Message,e);
+            RetryMark(failure,false,true,"staging-commit-failed");
+            failure.Data[RetryStagingKey]=staging;
+            throw failure;
         }
         result["file"]=finalPath;
         if(result.ContainsKey("output"))result["output"]=finalPath;
@@ -279,7 +285,8 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
             throw RetryMark(new TimeoutException("Flow 中 Photoshop CEP 心跳已失效，已阻止 JSX 自动启动。"),true,false,"heartbeat-unavailable");
         bool script=ps&&!flowPs&&!PsBridgeReady();
         // 请求、响应与运行标记都带应用前缀，不同宿主的在途请求互不阻塞。
-        string stem=Path.Combine(Root,module+"-"+id),output=stem+".json",input=script?stem+".jsx":Path.Combine(Root,module+"-request.json");
+        string stem=Path.Combine(Root,module+"-"+id),output=stem+".json",pending=stem+".in",withdrawn=script?null:stem+".withdrawn",input=script?stem+".jsx":Path.Combine(Root,module+"-request.json");
+        bool ownsInput=false,ownsWithdrawn=false,claimDetected=false;
         // 仅状态查询允许较慢的宿主初始化。单次提交不重发；已标记可重试的未认领错误由外层 Call 重新提交。
         int claimSeconds=action=="status" && module!="au"?60:20;
         var expires=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+claimSeconds*1000;
@@ -288,6 +295,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         if(script){
             using(var reader=new StreamReader(typeof(Adobe).Assembly.GetManifestResourceStream("Photoshop.jsx"))){
                 string jsx=reader.ReadToEnd().Replace("/*OUTPUT*/",Literal(output.Replace('\\','/'))).Replace("/*REQUEST*/",Literal(q));
+                ownsInput=true;
                 File.WriteAllText(input,jsx,new UTF8Encoding(false));
             }
             // 用 ShellExecute 启动，Photoshop 不继承本进程的标准输出。否则 PS 冷启动后一直握着管道，
@@ -297,8 +305,9 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         }else{
             if(File.Exists(input)||Directory.GetFiles(Root,module+"-*.running").Length>0)
                 throw RetryMark(new ArgumentException("上一条 "+module+" 请求仍在处理中，请检查应用。"),true,false,"host-busy");
-            File.WriteAllText(stem+".in",Json.Encode(q),new UTF8Encoding(false));
-            File.Move(stem+".in",input);
+            File.WriteAllText(pending,Json.Encode(q),new UTF8Encoding(false));
+            File.Move(pending,input);
+            ownsInput=true;
         }
         // 查找进程约 20 ms，只在请求 1.5 秒内未被扩展认领时检查一次，正常请求不再付这笔开销。
         bool checkedProcess=script;
@@ -318,9 +327,26 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
                     nextBridgeCheck=clock.ElapsedMilliseconds+2000;
                     if(BridgeBlocked())throw new InvalidOperationException("Bridge 主窗口已禁用，请检查并处理启动脚本提示或其他模态对话框，再重试。");
                 }
-                if(!script && clock.Elapsed.TotalSeconds>=claimSeconds && File.Exists(input))
-                    throw RetryMark(new TimeoutException(module+" CEP 未认领请求，请检查扩展清单和启动状态。"),true,false,"not-claimed");
+                if(!script && ownsInput && clock.Elapsed.TotalSeconds>=claimSeconds){
+                    bool moved=false;
+                    try{File.Move(input,withdrawn);moved=true;}
+                    catch(FileNotFoundException){ownsInput=false;claimDetected=true;}
+                    catch(DirectoryNotFoundException){ownsInput=false;claimDetected=true;}
+                    catch(IOException e){
+                        IOException failure=new IOException(module+" CEP 认领状态不明，且无法原子撤回请求，本次不会自动重试。",e);
+                        throw RetryMark(failure,false,true,"withdraw-failed");
+                    }
+                    catch(UnauthorizedAccessException e){
+                        IOException failure=new IOException(module+" CEP 认领状态不明，且无法原子撤回请求，本次不会自动重试。",e);
+                        throw RetryMark(failure,false,true,"withdraw-failed");
+                    }
+                    if(moved){
+                        ownsInput=false;ownsWithdrawn=true;
+                        throw RetryMark(new TimeoutException(module+" CEP 未认领请求，请检查扩展清单和启动状态。"),true,false,"not-claimed");
+                    }
+                }
                 if(File.Exists(output)&&!File.Exists(stem+".running")){
+                    if(!script){ownsInput=false;claimDetected=true;}
                     string raw;
                     try{raw=File.ReadAllText(output).TrimStart('\ufeff').Trim();}
                     catch(IOException){Thread.Sleep(10);continue;}
@@ -338,10 +364,24 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
                 }
                 Thread.Sleep(15);
             }
-            bool claimed=!script&&!File.Exists(input);
+            bool claimed=!script&&(claimDetected||!File.Exists(input));
             throw RetryMark(new TimeoutException(ps?"Photoshop 未回复，请检查对话框。":"应用未回复，请检查弹窗或在扩展菜单打开 Adobe CLI。"),false,claimed,"delivery-timeout");
         } finally {
-            foreach(var f in new[]{input,output})try{if(File.Exists(f))File.Delete(f);}catch(IOException){}
+            if(ownsInput){
+                if(script)HostDeleteFile(input);
+                else{
+                    bool moved=false;
+                    try{File.Move(input,withdrawn);moved=true;}
+                    catch(FileNotFoundException){}
+                    catch(DirectoryNotFoundException){}
+                    catch(IOException){}
+                    catch(UnauthorizedAccessException){}
+                    if(moved)ownsWithdrawn=true;
+                }
+            }
+            if(ownsWithdrawn)HostDeleteFile(withdrawn);
+            HostDeleteFile(output);
+            HostDeleteFile(pending);
         }
     }
 // 写入类命令统一给出 outputs：本次实际写出的文件，供脚本或下一步直接使用。
