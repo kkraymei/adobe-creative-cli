@@ -35,8 +35,8 @@ internal static partial class Cli {
   lr develop --ids 12,34 --exposure 0.3 --relative --plan p2.json   参数为增量，按每张当前值算目标
   计划检查单次改动：曝光不超过 1.5 EV，其余滑块不超过 40；--max-change exposure=2,contrast=60 放宽
   lr approve D:\plans\p1.json    你本人在终端核对差异表，输入摘要前 6 位批准
-  lr apply D:\plans\p1.json      漂移检查、建快照、写入、回读校验，仅能执行一次
-  lr rollback D:\plans\p1.json [--force]   按快照或原值恢复
+  lr apply D:\plans\p1.json --apply      漂移检查、建快照、写入、回读校验，仅能执行一次；不带 --apply 只看批准状态
+  lr rollback D:\plans\p1.json --apply [--force]   按快照或原值恢复
   非交互调用方（AI、脚本）对这些写入使用 --apply 会被拒绝，需走计划；LR_DIRECT_APPLY=1 可跳过。
 分页查询支持 --limit 和 --offset。连接命令支持 --timeout 秒 (5-1800)。
 结果为 JSON，错误输出到 stderr。lr --version 显示版本。";
@@ -268,7 +268,11 @@ internal static partial class Cli {
                 return 3;
             }
         }
-        Console.WriteLine(Json.Encode(new {success=true,tool,count=ids.Count,reports}));
+        // --by-id 导出逐张核验过文件；outputs 供 Flow 或管道交给下一步（如 adobe ps batch --files）。
+        if(byId){
+            var outputs=reports.Select(r=>Json.Get(r,"output_path") as string).Where(p=>p!=null).ToList();
+            Console.WriteLine(Json.Encode(new {success=true,tool,count=ids.Count,outputs,reports}));
+        }else Console.WriteLine(Json.Encode(new {success=true,tool,count=ids.Count,reports}));
         return 0;
     }
     static int Main(string[] argv) {

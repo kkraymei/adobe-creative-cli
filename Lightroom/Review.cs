@@ -37,12 +37,19 @@ internal static partial class Cli {
         }
         var groups=Photo.Run(lr,"find_duplicate_groups",new Map{{"photo_ids",ids}},catalog);
         var candidates=new List<object>();
+        var grouped=new HashSet<string>();var best=new HashSet<string>();
         foreach(object group in (IList)groups["groups"]){
             var set=((IList)Json.Parse(Json.Encode(group))["photo_ids"]).Cast<object>().Select(k=>k.ToString()).ToList();
-            candidates.Add(new {ids=set,sharpestPreview=set.Where(scores.ContainsKey).OrderByDescending(k=>scores[k]).FirstOrDefault()});
+            var sharpest=set.Where(scores.ContainsKey).OrderByDescending(k=>scores[k]).FirstOrDefault();
+            grouped.UnionWith(set);
+            if(sharpest!=null)best.Add(sharpest);
+            candidates.Add(new {ids=set,sharpestPreview=sharpest});
         }
         bool complete=scores.Count==ids.Count&&true.Equals(groups["complete"])&&!NonEmpty(groups["unprocessed"]);
-        Console.WriteLine(Json.Encode(new {complete,photos=rows,similar=candidates,unprocessed=groups["unprocessed"],remaining=groups["remaining_ids"]}));
+        // 选片建议：每组相似照片里预览最清晰的一张，加上不属于任何组的照片；按输入顺序，读不出预览的照片不入选。
+        // pickIds 为逗号分隔，可直接交给 lr rate/develop --ids。只是建议，不写入目录。
+        var picks=ids.Where(k=>scores.ContainsKey(k)&&(best.Contains(k)||!grouped.Contains(k))).ToList();
+        Console.WriteLine(Json.Encode(new {complete,photos=rows,similar=candidates,picks,pickIds=String.Join(",",picks),unprocessed=groups["unprocessed"],remaining=groups["remaining_ids"]}));
         return complete?0:3;
     }
 }

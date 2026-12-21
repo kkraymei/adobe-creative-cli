@@ -11,8 +11,8 @@ using Map = System.Collections.Generic.Dictionary<string, object>;
 // Plan, approve, apply and rollback for catalog edits (develop, auto, preset apply, rate). See Approval.cs.
 //   lr develop --ids 1,2 --exposure 0.5 --plan p.json   reads current state, writes the plan
 //   lr approve p.json                                   a person confirms in a terminal
-//   lr apply p.json                                     drift check, snapshots, write, verify, receipt
-//   lr rollback p.json                                  restores the state recorded in the plan
+//   lr apply p.json [--apply]                           preview; with --apply: drift check, snapshots, write, verify, receipt
+//   lr rollback p.json [--apply]                        preview; with --apply: restores the state recorded in the plan
 internal static class Plans {
     internal const string DirectApplyVariable="LR_DIRECT_APPLY";
     internal static readonly string[] Plannable={"develop","auto","preset apply","rate"};
@@ -151,7 +151,7 @@ internal static class Plans {
         string path=Path.GetFullPath(file);
         string digest=Approval.WritePlan(path,Json.Encode(doc));
         Console.WriteLine(Json.Encode(new {plan=path,sha256=digest,code=digest.Substring(0,Approval.CodeLength),status="pending",
-            op,mode=Json.Get(doc,"mode"),count=ids.Count,parameters,next="由你本人运行: lr approve \""+path+"\" ；之后: lr apply \""+path+"\""}));
+            op,mode=Json.Get(doc,"mode"),count=ids.Count,parameters,next="由你本人运行: lr approve \""+path+"\" ；之后: lr apply \""+path+"\" --apply"}));
         return 0;
     }
 
@@ -282,7 +282,7 @@ internal static class Plans {
             Approval.WriteReceipt(path,Json.Encode(receipt));
             Console.WriteLine(Json.Encode(new Map{{"success",code==0},{"plan",path},{"status",receipt["status"]},{"count",ids.Count},
                 {"completed",completed.Count},{"verified",receipt["verified"]},{"mismatches",Json.Get(receipt,"mismatches")},
-                {"error",Json.Get(receipt,"error")},{"rollback","lr rollback \""+path+"\""}}));
+                {"error",Json.Get(receipt,"error")},{"ids",String.Join(",",ids)},{"rollback","lr rollback \""+path+"\" --apply"}}));
             if(code!=0)Console.Error.WriteLine("执行未完全成功，回执见 "+path+Approval.AppliedSuffix+"。可用 lr rollback 恢复。");
             return code;
         }
@@ -337,19 +337,36 @@ internal static class Plans {
         }
     }
 
+    // 不带 --apply 时只读计划与批准状态，不连接 Lightroom，与其他写入命令的预览约定一致（Flow 预览不会真的执行）。
+    static int Preview(string file,string verb){
+        string path=Path.GetFullPath(file);
+        var plan=Load(path);
+        string status=Approval.Status(path);
+        var ids=Items(plan).Select(it=>Id(it["id"])).ToList();
+        bool ready=verb=="apply"?status=="approved":status=="applied";
+        Console.WriteLine(Json.Encode(new Map{{"preview",true},{"action",verb},{"plan",path},{"op",plan["op"]},{"status",status},
+            {"ready",ready},{"count",ids.Count},{"ids",String.Join(",",ids)},{"expires",plan["expires"]}}));
+        if(!ready)Console.Error.WriteLine(verb=="apply"
+            ?(status=="pending"?"计划尚未批准：由你本人在终端运行 lr approve \""+path+"\"。":"计划状态为 "+status+"，不能执行。")
+            :"计划状态为 "+status+"，只有已执行的计划可以回滚。");
+        return ready?0:2;
+    }
+
     internal static int Run(string[] argv){
         string verb=argv[0];
-        Check(argv.Length>=2,"用法: lr approve|apply|rollback 计划.json");
+        Check(argv.Length>=2,"用法: lr approve 计划.json | lr apply|rollback 计划.json [--apply]");
         string file=argv[1];
-        bool force=false;int seconds=600;
+        bool force=false,apply=false;int seconds=600;
         for(int i=2;i<argv.Length;i++){
-            if(verb=="rollback"&&argv[i]=="--force")force=true;
+            if(verb!="approve"&&argv[i]=="--apply")apply=true;
+            else if(verb=="rollback"&&argv[i]=="--force")force=true;
             else if(argv[i]=="--timeout"&&i+1<argv.Length&&verb!="approve"){
                 Check(Int32.TryParse(argv[++i],out seconds)&&seconds>=5&&seconds<=1800,"--timeout 范围 5 至 1800");
             }
             else throw new ArgumentException("未识别的参数 "+argv[i]);
         }
         if(verb=="approve"){var plan=Load(file);return Approval.Approve(Path.GetFullPath(file),Summary(plan),Expires(plan));}
+        if(!apply)return Preview(file,verb);
         if(verb=="apply")return Apply(file,seconds);
         return Rollback(file,force,seconds);
     }
