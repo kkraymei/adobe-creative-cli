@@ -24,6 +24,7 @@ adobe pr trim V1 片段号 尾部缩短秒数 | move V1 片段号 偏移秒数
 adobe pr volume A1 片段号|all 分贝 | audio-effects | audio-effect A1 片段号|all 效果名
 adobe pr assemble 新序列名 --cuts 清单.json|-   按剪辑清单粗剪成新序列
 adobe pr import-xml 序列.xml   导入 FCP7 XML 为新序列，回读片段入出点与离线状态
+adobe pr import-ae 工程.aep 合成名|*   以 Dynamic Link 导入 AE 合成（不渲染），已链接的跳过
 adobe pr export 新文件.mp4 预设.epr | encode 新文件.mp4 预设.epr | save
 adobe ae status | comps | layers 合成ID | comp 名称 宽 高 秒 帧率
 adobe ae media 合成ID 文件 | text 合成ID 文字 | fade 合成ID 层号 秒
@@ -82,6 +83,7 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         add("pr.move",Def("tim",true,CommandFlow.Host));// 音频：音量为片段增益（-96 至 +15 dB）；音频效果名用 pr audio-effects 查看（随界面语言）。
         add("pr.volume",Def("tkg",true,CommandFlow.Host));add("pr.audio-effects",Def("?",true,CommandFlow.Host));add("pr.audio-effect",Def("tks",true,CommandFlow.Host));
         add("pr.assemble",Def(null,false,CommandFlow.Host));add("pr.import-xml",Def(null,false,CommandFlow.Host));
+        add("pr.import-ae",Def("ps",true,CommandFlow.Host));// AE 合成以 Dynamic Link 导入（AE-05 实测）
         add("pr.export",Def("ne",true,CommandFlow.Host));add("pr.encode",Def("ne",true,CommandFlow.Host));add("pr.save",Def("",true,CommandFlow.Host));add("pr.fade",Def("tid",true,CommandFlow.Host));
         add("pr.status",Def(null,false,CommandFlow.Host));add("pr.sequences",Def(null,false,CommandFlow.Host));add("pr.bins",Def(null,false,CommandFlow.Host));
         add("pr.timeline",Def(null,false,CommandFlow.Host));add("pr.inspect",Def(null,false,CommandFlow.Offline));add("pr.import",Def(null,false,CommandFlow.Host));add("pr.marker",Def(null,false,CommandFlow.Host));
@@ -158,11 +160,12 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         {"cc.launch","--apply 启动 Adobe 程序，会抢焦点。"},
         {"ae.aerender","独立 aerender 进程，无窗口。"},
         {"pr.encode","--apply 时 Media Encoder 未运行会由 Premiere 启动它（launch）；已运行时按 host 处理。"},
+        {"pr.import-ae","AE 合成以 Dynamic Link 导入当前工程；AE 以无窗口的 AfterFX -m 在后台运行（由 dynamiclinkmanager 启动）。已链接的合成跳过。"},
         {"me.wait","只轮询输出文件并做结构核验，不连接 Media Encoder。"},
         {"iedt","Sony Edit 运行在私有桌面，不占用用户桌面和焦点。"},
         {"iedt.apply","不带 --apply 只预览；--apply 执行已批准的 IEDT 计划（iedt batch|export|preset ... --plan 生成，iedt approve 批准）。"},
         {"iedt.rollback","不带 --apply 只预览；--apply 把计划新建的文件移到回收站，之后被改过的文件保留。"},
-        {"lr.import","原位导入文件或文件夹；AI 与脚本用 --plan 生成计划，批准后 lr apply，回滚从目录移除本次新导入的照片。"},
+        {"lr.import","原位导入文件或文件夹（--path），或 --files 清单（须恰为所在文件夹的全部照片）；AI 与脚本用 --plan 生成计划，批准后 lr apply，回滚从目录移除本次新导入的照片。"},
         {"lr.approve","由人在交互终端核对差异并输入摘要前 6 位；或在用户于对话中批准该计划后，由 AI 加 --code 摘要前6位 记录。"},
         {"lr.apply","--apply 执行已批准的计划：漂移检查、快照、写入、回读校验，只能执行一次；不带 --apply 只读批准状态。"},
         {"pdf","通过 Acrobat IAC 在后台处理，不打开文档窗口；焦点行为尚未逐项实测。"},
@@ -313,6 +316,7 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         if(app=="pdf"&&op!="status")Need(x[0].EndsWith(".pdf",StringComparison.OrdinalIgnoreCase),"需要 PDF。");
         if(key=="me.start")Need(x[0]=="all","必须明确指定 all。");
         if(key=="pr.volume"||key=="pr.audio-effect")Need(x[0].StartsWith("A"),"需要音频轨道，如 A1。");
+        if(key=="pr.import-ae")Need(x[0].EndsWith(".aep",StringComparison.OrdinalIgnoreCase),"需要 .aep 工程。");
         if(key=="br.status"&&Process.GetProcessesByName("Adobe Bridge").Length==0){
             string br=Br;
             return new {installed=br!=null,running=false,version=br==null?null:FileVersionInfo.GetVersionInfo(br).FileVersion};
@@ -342,7 +346,7 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         }
         if(app=="pr"){
             Need(project!="","需要已保存的工程。");
-            if(op!="create"&&op!="activate"&&op!="save")Need(seq!="","请激活序列。");
+            if(op!="create"&&op!="activate"&&op!="save"&&op!="import-ae")Need(seq!="","请激活序列。");
         }
         if(!read&&!apply)return new {preview=true,operation=key,args=x,target=st};
         return Call(ps,op,"",doc,0,project,seq,app,x);

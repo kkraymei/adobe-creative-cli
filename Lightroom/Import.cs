@@ -24,6 +24,44 @@ internal static partial class Plans {
             .OrderBy(f=>f,StringComparer.OrdinalIgnoreCase).ToList();
     }
 
+    // --files: one path per line (# comments), or the JSON result of an earlier command (outputs/files/paths);
+    // "-" reads standard input. Flow passes ${step.outputs} this way, e.g. the JPEGs ps batch just wrote.
+    internal static List<string> ReadFileList(string list){
+        string text=list=="-"?Console.In.ReadToEnd():File.ReadAllText(Path.GetFullPath(list),Encoding.UTF8);
+        var files=new List<string>();
+        string trimmed=text.TrimStart('\uFEFF',' ','\t','\r','\n');
+        if(trimmed.StartsWith("{")){
+            var doc=Json.Parse(trimmed);
+            var rows=(Json.Get(doc,"outputs")??Json.Get(doc,"files")??Json.Get(doc,"paths")) as IList;
+            Check(rows!=null,"清单 JSON 里没有 outputs、files 或 paths。");
+            foreach(var r in rows)if(r is string)files.Add((string)r);
+        } else {
+            foreach(var line in text.Split('\n')){
+                var s=line.Trim().TrimStart('\uFEFF');
+                if(s.Length>0&&!s.StartsWith("#"))files.Add(s);
+            }
+        }
+        files=files.Select(f=>Path.GetFullPath(f)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        Check(files.Count>0,"清单为空: "+list);
+        var missing=files.Where(f=>!File.Exists(f)).Select(Path.GetFileName).Take(5).ToList();
+        Check(missing.Count==0,"清单中的文件不存在: "+String.Join(", ",missing));
+        return files;
+    }
+
+    // import_photos takes a whole folder, so a list is accepted only when it is exactly that folder's photos.
+    // This keeps an import of fresh outputs from also pulling in older files left beside them.
+    internal static string FolderOfList(List<string> files){
+        var dirs=files.Select(f=>Path.GetDirectoryName(f).TrimEnd('\\')).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        Check(dirs.Count==1,"清单中的文件须在同一个文件夹里，现在分布在 "+dirs.Count+" 个文件夹。");
+        var bad=files.Where(f=>!ImportExtensions.Contains(Path.GetExtension(f).ToLowerInvariant())).Select(Path.GetFileName).Take(5).ToList();
+        Check(bad.Count==0,"Lightroom 不导入这些文件: "+String.Join(", ",bad));
+        var extra=ImportFiles(dirs[0]).Where(f=>!files.Contains(f,StringComparer.OrdinalIgnoreCase)).Select(Path.GetFileName).ToList();
+        Check(extra.Count==0,"文件夹 "+dirs[0]+" 里还有清单之外的照片（"+String.Join(", ",extra.Take(5))+(extra.Count>5?" 等 "+extra.Count+" 个":"")+
+            "），导入会一并带入，未生成计划。请让成品输出到一个新的空文件夹。");
+        return dirs[0];
+    }
+
+
     internal static int CreateImport(string file,string source,string collection,Bridge lr){
         source=Path.GetFullPath(source).TrimEnd('\\');
         var files=ImportFiles(source);

@@ -259,6 +259,32 @@ function host(module,req) {
             ensure(made,"Could not create sequence");
             return json({created:seqName,sequenceId:made.sequenceID?String(made.sequenceID):"",cuts:subs.length,bin:String(bin.name),imported:need});
         }
+        if(action==="import-ae"){
+            // x=[aep, 合成名|*]。把 AE 合成以 Dynamic Link 导入工程根目录（Premiere 把项命名为「合成名/工程文件名」）。
+            // 该合成已链接过就跳过，重试不会产生重复项；* 导入全部合成，工程里已有该 aep 的链接时拒绝。
+            var aep=File(x[0]);ensure(aep.exists,"Missing AE project");
+            var suffix="/"+File.decode(aep.name);// name 是 URI 编码的，中文或空格文件名须解码
+            function linked(){
+                var out=[],found=p.rootItem.findItemsMatchingMediaPath(aep.fsName,1);
+                for(var w=0;found&&w<found.length;w++){
+                    var it=found[w],nm=String(it.name),r={comp:nm.slice(-suffix.length)===suffix?nm.slice(0,nm.length-suffix.length):nm,name:nm,nodeId:String(it.nodeId),mediaPath:String(it.getMediaPath())};
+                    try{r.offline=it.isOffline();}catch(e){r.offline=null;}
+                    out.push(r);
+                }
+                return out;
+            }
+            var before=linked(),seen={};
+            for(i=0;i<before.length;i++)seen[before[i].nodeId]=1;
+            if(x[1]!=="*"){
+                for(i=0;i<before.length;i++)if(before[i].comp===x[1])return json({linked:[],skipped:[before[i]],project:String(p.path)});
+            }else ensure(before.length===0,"This AE project is already linked here; name the comp instead of *");
+            var accepted=x[1]==="*"?p.importAllAEComps(aep.fsName,p.rootItem):p.importAEComps(aep.fsName,[x[1]],p.rootItem);
+            var added=[],after=linked();
+            for(i=0;i<after.length;i++)if(!seen[after[i].nodeId])added.push(after[i]);
+            ensure(added.length>0,"No composition was linked (accepted="+accepted+"); check the comp name: "+x[1]);
+            var offline=[];for(i=0;i<added.length;i++)if(added[i].offline)offline.push(added[i].name);
+            return json({linked:added,skipped:[],offline:offline,project:String(p.path)});
+        }
         if(action==="import-xml"){
             // x = [xml]。交给 Premiere 自带的 FCP XML 导入器；按导入前后的序列 ID 找出新建的序列并回读。
             // 素材链接是异步的：刚导入时可能短暂显示离线，最多等约 10 秒再定论。

@@ -24,6 +24,7 @@ internal static partial class Cli {
   lr preset apply --uuid 预设UUID --selected
   lr export --selected --output D:\Photos [--quality 95] [--format jpeg|png|tiff|original]
   lr import --path D:\Photos\Out [--collection 名称] [--plan p.json | --apply]   原位导入文件或文件夹（递归）
+  lr import --files 清单|- [--collection 名称] --plan p.json   清单里的文件须恰好是所在文件夹的全部照片
   lr export --ids 12,34 --output D:\Photos --by-id [--format jpeg|png] [--apply]
 调色参数为绝对值。exposure 范围 -5 至 5，其余范围 -100 至 100
   --contrast --highlights --shadows --whites --blacks --texture
@@ -188,7 +189,9 @@ internal static partial class Cli {
     // 导入：原位导入文件或文件夹。AI 与脚本须走计划（lr import --path X --plan p.json），回滚时从目录移除本次新导入的照片。
     static int Import(Dictionary<string,string> o, Bridge lr) {
         var source=Take(o,"--path");
-        Check(source!=null,"导入需要 --path 文件或文件夹。");
+        var list=Take(o,"--files");
+        Check((source!=null)!=(list!=null),"导入需要 --path 文件或文件夹，或 --files 清单，二选一。");
+        if(list!=null) source=Plans.FolderOfList(Plans.ReadFileList(list));
         var collection=Take(o,"--collection");
         var planFile=Take(o,"--plan");
         bool apply=Take(o,"--apply")!=null;
