@@ -10,7 +10,7 @@ using Map = System.Collections.Generic.Dictionary<string, object>;
 
 // Plan, approve, apply and rollback for catalog edits (develop, auto, preset apply, rate). See Approval.cs.
 //   lr develop --ids 1,2 --exposure 0.5 --plan p.json   reads current state, writes the plan
-//   lr approve p.json                                   a person confirms in a terminal
+//   lr approve p.json [--code X]                        a person confirms in a terminal, or --code records their approval given in chat
 //   lr apply p.json [--apply]                           preview; with --apply: drift check, snapshots, write, verify, receipt
 //   lr rollback p.json [--apply]                        preview; with --apply: restores the state recorded in the plan
 internal static class Plans {
@@ -354,18 +354,19 @@ internal static class Plans {
 
     internal static int Run(string[] argv){
         string verb=argv[0];
-        Check(argv.Length>=2,"用法: lr approve 计划.json | lr apply|rollback 计划.json [--apply]");
+        Check(argv.Length>=2,"用法: lr approve 计划.json [--code 摘要前6位] | lr apply|rollback 计划.json [--apply]");
         string file=argv[1];
-        bool force=false,apply=false;int seconds=600;
+        bool force=false,apply=false;int seconds=600;string code=null;
         for(int i=2;i<argv.Length;i++){
             if(verb!="approve"&&argv[i]=="--apply")apply=true;
             else if(verb=="rollback"&&argv[i]=="--force")force=true;
+            else if(verb=="approve"&&argv[i]=="--code"&&i+1<argv.Length)code=argv[++i];
             else if(argv[i]=="--timeout"&&i+1<argv.Length&&verb!="approve"){
                 Check(Int32.TryParse(argv[++i],out seconds)&&seconds>=5&&seconds<=1800,"--timeout 范围 5 至 1800");
             }
             else throw new ArgumentException("未识别的参数 "+argv[i]);
         }
-        if(verb=="approve"){var plan=Load(file);return Approval.Approve(Path.GetFullPath(file),Summary(plan),Expires(plan));}
+        if(verb=="approve"){var plan=Load(file);return Approval.Approve(Path.GetFullPath(file),Summary(plan),Expires(plan),code);}
         if(!apply)return Preview(file,verb);
         if(verb=="apply")return Apply(file,seconds);
         return Rollback(file,force,seconds);

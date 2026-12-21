@@ -35,6 +35,7 @@ internal static partial class Cli {
   lr develop --ids 12,34 --exposure 0.3 --relative --plan p2.json   参数为增量，按每张当前值算目标
   计划检查单次改动：曝光不超过 1.5 EV，其余滑块不超过 40；--max-change exposure=2,contrast=60 放宽
   lr approve D:\plans\p1.json    你本人在终端核对差异表，输入摘要前 6 位批准
+  lr approve D:\plans\p1.json --code 摘要前6位   你在对话里批准该计划后，由 AI 记录（仅此计划、执行一次）
   lr apply D:\plans\p1.json --apply      漂移检查、建快照、写入、回读校验，仅能执行一次；不带 --apply 只看批准状态
   lr rollback D:\plans\p1.json --apply [--force]   按快照或原值恢复
   非交互调用方（AI、脚本）对这些写入使用 --apply 会被拒绝，需走计划；LR_DIRECT_APPLY=1 可跳过。
