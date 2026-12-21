@@ -21,6 +21,8 @@ adobe ps batch 源文件夹|--files 清单|- 输出文件夹 [--format jpg|png] 
 adobe pr create 序列名 已导入文件... | activate 序列ID | append 已导入文件
 adobe pr effects V1 片段号 | opacity V1 片段号 百分比 | fade V1 片段号 秒
 adobe pr trim V1 片段号 尾部缩短秒数 | move V1 片段号 偏移秒数
+adobe pr volume A1 片段号|all 分贝 | audio-effects | audio-effect A1 片段号|all 效果名
+adobe pr assemble 新序列名 --cuts 清单.json|-   按剪辑清单粗剪成新序列
 adobe pr export 新文件.mp4 预设.epr | encode 新文件.mp4 预设.epr | save
 adobe ae status | comps | layers 合成ID | comp 名称 宽 高 秒 帧率
 adobe ae media 合成ID 文件 | text 合成ID 文字 | fade 合成ID 层号 秒
@@ -76,7 +78,10 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         // Premiere Pro：Extra 命令检查参数；原生命令由 Execute/PrImport 校验。
         add("pr.create",Def("sp",true,CommandFlow.Host));add("pr.activate",Def("s",true,CommandFlow.Host));add("pr.append",Def("p",true,CommandFlow.Host));
         add("pr.effects",Def("?ti",true,CommandFlow.Host));add("pr.opacity",Def("tio",true,CommandFlow.Host));add("pr.trim",Def("tid",true,CommandFlow.Host));
-        add("pr.move",Def("tim",true,CommandFlow.Host));add("pr.export",Def("ne",true,CommandFlow.Host));add("pr.encode",Def("ne",true,CommandFlow.Host));add("pr.save",Def("",true,CommandFlow.Host));add("pr.fade",Def("tid",true,CommandFlow.Host));
+        add("pr.move",Def("tim",true,CommandFlow.Host));// 音频：音量为片段增益（-96 至 +15 dB）；音频效果名用 pr audio-effects 查看（随界面语言）。
+        add("pr.volume",Def("tkg",true,CommandFlow.Host));add("pr.audio-effects",Def("?",true,CommandFlow.Host));add("pr.audio-effect",Def("tks",true,CommandFlow.Host));
+        add("pr.assemble",Def(null,false,CommandFlow.Host));
+        add("pr.export",Def("ne",true,CommandFlow.Host));add("pr.encode",Def("ne",true,CommandFlow.Host));add("pr.save",Def("",true,CommandFlow.Host));add("pr.fade",Def("tid",true,CommandFlow.Host));
         add("pr.status",Def(null,false,CommandFlow.Host));add("pr.sequences",Def(null,false,CommandFlow.Host));add("pr.bins",Def(null,false,CommandFlow.Host));
         add("pr.timeline",Def(null,false,CommandFlow.Host));add("pr.inspect",Def(null,false,CommandFlow.Offline));add("pr.import",Def(null,false,CommandFlow.Host));add("pr.marker",Def(null,false,CommandFlow.Host));
 
@@ -264,6 +269,7 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
     static void ValidateArg(char key,ref string value){
         Need(!String.IsNullOrWhiteSpace(value)&&value.IndexOf('\0')<0,"参数为空。");
         if(key=='s')return;
+        if(key=='k'){if(value=="all")return;key='i';}
         if(key=='t'){Need(System.Text.RegularExpressions.Regex.IsMatch(value,@"^[VA][1-9]\d*$"),"轨道格式 V1 或 A1");return;}
         if("penr".Contains(key)){
             value=Path.GetFullPath(value);
@@ -277,7 +283,7 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         Need(Double.TryParse(value,NumberStyles.AllowLeadingSign|NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out n)&&!Double.IsNaN(n)&&Math.Abs(n)<=1000000000,"无效数字。");
         if("iwobc".Contains(key))Need(n==Math.Floor(n),"需要整数。");
         bool ok=key=='w'?n>=4&&n<=30000:key=='i'?n>=1:key=='f'?n>=1&&n<=99:key=='z'?n>=0&&n<=10800:
-            key=='d'?n>0&&n<=10800:key=='b'?n>=-100&&n<=100:key=='c'?n>=1&&n<=254:key=='o'?n>=0&&n<=100:key=='m'&&n!=0;
+            key=='d'?n>0&&n<=10800:key=='b'?n>=-100&&n<=100:key=='c'?n>=1&&n<=254:key=='o'?n>=0&&n<=100:key=='g'?n>=-96&&n<=15:key=='m'&&n!=0;
         Need(ok,"数值超出范围 "+value);
     }
     static object Extra(string app,string[] argv){
@@ -305,6 +311,7 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         if(ext!=null)Need(x.Last().EndsWith(ext,StringComparison.OrdinalIgnoreCase),"需要 "+ext);
         if(app=="pdf"&&op!="status")Need(x[0].EndsWith(".pdf",StringComparison.OrdinalIgnoreCase),"需要 PDF。");
         if(key=="me.start")Need(x[0]=="all","必须明确指定 all。");
+        if(key=="pr.volume"||key=="pr.audio-effect")Need(x[0].StartsWith("A"),"需要音频轨道，如 A1。");
         if(key=="br.status"&&Process.GetProcessesByName("Adobe Bridge").Length==0){
             string br=Br;
             return new {installed=br!=null,running=false,version=br==null?null:FileVersionInfo.GetVersionInfo(br).FileVersion};

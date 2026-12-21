@@ -219,8 +219,46 @@ function host(module,req) {
             }
             return json({sequence:s.name,clips:list});
         }
+        if(action==='audio-effects'){
+            // QE DOM 是 Premiere 的非公开接口；效果名随界面语言。
+            app.enableQE();
+            var names=qe.project.getAudioEffectList();
+            for(i=0;i<names.length;i++)list.push(String(names[i]));
+            return json({effects:list});
+        }
         if(!project || project!==String(p.path))throw Error('Project changed or not saved');
         
+        if(action==="assemble"){
+            // x = [序列名, 文件, 入点秒, 出点秒, ...]。缺的素材先导入；每段建子剪辑放进新素材箱，再按顺序建序列。
+            var seqName=x[0],need=[],seen={},fp,found,n;
+            for(i=0;i<p.sequences.numSequences;i++)ensure(p.sequences[i].name!==seqName,"Duplicate sequence name");
+            for(i=1;i<x.length;i+=3){
+                fp=File(x[i]);ensure(fp.exists,"Missing media: "+x[i]);
+                found=p.rootItem.findItemsMatchingMediaPath(fp.fsName,1);
+                if(!(found&&found.length)&&!seen[fp.fsName]){seen[fp.fsName]=1;need.push(fp.fsName);}
+            }
+            if(need.length)ensure(p.importFiles(need,true,p.rootItem,false),"Import failed");
+            // 先解析每个文件的主剪辑；建出子剪辑后按路径查找可能会返回子剪辑。
+            var masters={};
+            for(i=1;i<x.length;i+=3){
+                fp=File(x[i]).fsName;if(masters[fp])continue;
+                found=p.rootItem.findItemsMatchingMediaPath(fp,1);
+                ensure(found&&found.length===1,"Media must be in project exactly once: "+x[i]);
+                masters[fp]=found[0];
+            }
+            var bin=p.rootItem.createBin(seqName+" 粗剪片段");
+            ensure(bin,"Could not create bin");
+            var subs=[];
+            for(i=1,n=1;i<x.length;i+=3,n++){
+                var tIn=new Time(),tOut=new Time();tIn.seconds=+x[i+1];tOut.seconds=+x[i+2];
+                var sub=masters[File(x[i]).fsName].createSubClip(seqName+"-"+n,tIn,tOut,0,1,1);
+                ensure(sub,"Subclip failed at cut "+n);
+                sub.moveBin(bin);subs.push(sub);
+            }
+            var made=p.createNewSequenceFromClips(seqName,subs,p.rootItem);
+            ensure(made,"Could not create sequence");
+            return json({created:seqName,sequenceId:made.sequenceID?String(made.sequenceID):"",cuts:subs.length,bin:String(bin.name),imported:need});
+        }
         if(action==="create"){
             var inputs=[];
             for(i=1;i<x.length;i++){
@@ -273,6 +311,55 @@ if(action==='import'){
             ensure(jobId&&String(jobId)!=="0","Media Encoder rejected the sequence");
             enc.startBatch();
             return json({queued:true,jobId:String(jobId),sequence:String(s.name),pending:encFile.fsName,preset:x[1]});
+        }
+        if(action==="volume"||action==="audio-effect"){
+            // 片段号可为 all：对该音频轨上的每个片段执行。
+            var aIdx=Number(x[0].substr(1))-1,aTrack=s.audioTracks[aIdx];
+            ensure(x[0].charAt(0)==="A"&&aTrack,"Audio track not found");
+            var picks=[];
+            if(x[1]==="all"){for(i=0;i<aTrack.clips.numItems;i++)picks.push(i);}
+            else picks.push(+x[1]-1);
+            ensure(picks.length>0,"Track has no clips");
+            for(i=0;i<picks.length;i++)ensure(aTrack.clips[picks[i]],"Clip not found: "+(picks[i]+1));
+            var done=[];
+            if(action==="volume"){
+                // 片段音量的内部值与分贝：dB = 20*log10(值) + 15。
+                var db=+x[2],target=Math.pow(10,(db-15)/20);
+                for(i=0;i<picks.length;i++){
+                    clip=aTrack.clips[picks[i]];var level=null;
+                    for(j=0;j<clip.components.numItems&&!level;j++){
+                        var vc=clip.components[j];
+                        if(vc.displayName==="Volume"||vc.displayName==="音量"){
+                            for(k=0;k<vc.properties.numItems;k++){
+                                var vp=vc.properties[k];
+                                if(vp.displayName==="Level"||vp.displayName==="级别"){level=vp;break;}
+                            }
+                        }
+                    }
+                    ensure(level,"Volume level not found on clip "+(picks[i]+1));
+                    ensure(!level.isTimeVarying(),"Volume is animated on clip "+(picks[i]+1));
+                    level.setValue(target,true);
+                    var got=level.getValue();
+                    done.push({clip:picks[i]+1,name:clip.name,db:Math.round((20*Math.log(got)/Math.LN10+15)*100)/100});
+                }
+                return json({track:x[0],volume:db,clips:done});
+            }
+            app.enableQE();
+            var qs=qe.project.getActiveSequence();ensure(qs,"QE sequence unavailable");
+            var qt=qs.getAudioTrackAt(aIdx);ensure(qt,"QE track unavailable");
+            var fxObj=qe.project.getAudioEffectByName(x[2]);ensure(fxObj,"Unknown audio effect: "+x[2]+" (see adobe pr audio-effects)");
+            var qItems=[];
+            for(i=0;i<qt.numItems;i++){var it=qt.getItemAt(i);if(it&&it.type!=="Empty")qItems.push(it);}
+            ensure(qItems.length===aTrack.clips.numItems,"QE and DOM clip counts differ");
+            for(i=0;i<picks.length;i++){
+                clip=aTrack.clips[picks[i]];
+                var before=clip.components.numItems;
+                qItems[picks[i]].addAudioEffect(fxObj);
+                var after=clip.components.numItems;
+                ensure(after===before+1,"Effect not added on clip "+(picks[i]+1));
+                done.push({clip:picks[i]+1,name:clip.name,effect:String(clip.components[after-1].displayName)});
+            }
+            return json({track:x[0],effect:x[2],clips:done});
         }
         if(action==="trim"||action==="move"||action==="effects"||action==="opacity"||action==="fade"){
             var track=x[0].toUpperCase(),idx=Number(track.substr(1))-1;

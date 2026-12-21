@@ -322,7 +322,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         long nextDialogCheck=0;
         try{
             var nextBridgeCheck=3000L;
-            while(clock.Elapsed.TotalSeconds<(action=="batch"?3600:action=="render"||action=="export"?1800:action=="action"?600:(action=="import"?600:(action=="open"||action=="subject"||action=="save-as"||action=="psd"||action=="encode")?120:claimSeconds+2))){
+            while(clock.Elapsed.TotalSeconds<(action=="batch"?3600:action=="render"||action=="export"?1800:action=="action"?600:(action=="import"?600:(action=="open"||action=="subject"||action=="save-as"||action=="psd"||action=="encode")?120:action=="assemble"?600:claimSeconds+2))){
                 if(ps&&action=="export"&&!String.IsNullOrEmpty(value)&&clock.ElapsedMilliseconds>=nextDialogCheck){
                     nextDialogCheck=clock.ElapsedMilliseconds+150;
                     TryDismissPsExportError(value);
@@ -429,6 +429,56 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         if(!apply)return new {preview=true,action="import",count=files.Count,files,target=status};
         return Call(false,"import",files[0],"",0,Field(status,"path"),"","pr",files.ToArray());
     }
+    // adobe pr assemble 新序列名 --cuts 清单.json|-：按剪辑清单粗剪。每段建一个子剪辑（放进新素材箱），再按清单顺序建新序列。
+    // 清单为 JSON 数组或 {"cuts":[...]}，每项 {"file":路径,"in":秒,"out":秒}；相对路径按清单所在目录解析。不改动已有序列。
+    const int CutLimit=500;
+    const string AssembleUsage="adobe pr assemble 新序列名 --cuts 清单.json|- [--apply]";
+    static object PrAssemble(List<string> a,bool apply){
+        int k=a.IndexOf("--cuts");
+        Need(k>=0&&k+1<a.Count,AssembleUsage);
+        string spec=a[k+1];a.RemoveRange(k,2);
+        Need(a.Count==1&&!a[0].StartsWith("--")&&!String.IsNullOrWhiteSpace(a[0]),AssembleUsage);
+        string name=a[0].Trim();
+        Need(name.Length<=200,"序列名过长。");
+        string text,baseDir;
+        if(spec=="-"){
+            Need(Console.IsInputRedirected,"--cuts - 需要从管道读取清单。");
+            using(var r=new StreamReader(Console.OpenStandardInput(),new UTF8Encoding(false)))text=r.ReadToEnd();
+            baseDir=Environment.CurrentDirectory;
+        }else{
+            string path=Path.GetFullPath(spec);
+            Need(File.Exists(path),"找不到剪辑清单 "+path);
+            text=File.ReadAllText(path);baseDir=Path.GetDirectoryName(path);
+        }
+        text=text.TrimStart('\ufeff').Trim();
+        Map data;
+        try{data=Json.Parse(text.StartsWith("[")?"{\"cuts\":"+text+"}":text);}
+        catch(FormatException e){throw new ArgumentException("剪辑清单不是有效的 JSON："+e.Message);}
+        var list=Json.Get(data,"cuts") as System.Collections.IList;
+        Need(list!=null&&list.Count>0,"剪辑清单需要非空的 cuts 数组。");
+        Need(list.Count<=CutLimit,"一个清单最多 "+CutLimit+" 段，请拆分。");
+        var cuts=new List<Map>();var args=new List<string>{name};double total=0;
+        for(int i=0;i<list.Count;i++){
+            var m=list[i] as Map;
+            string at="第 "+(i+1)+" 段";
+            Need(m!=null,at+"不是对象。");
+            string file=Field(m,"file");
+            Need(file!="",at+"缺少 file。");
+            file=Path.GetFullPath(Path.Combine(baseDir,file));
+            Need(File.Exists(file),at+"的文件不存在："+file);
+            double tin,tout;
+            Need(Double.TryParse(Field(m,"in"),System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out tin)&&tin>=0&&tin<=86400,at+"的 in 需要 0 至 86400 秒。");
+            Need(Double.TryParse(Field(m,"out"),System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out tout)&&tout<=86400,at+"的 out 需要不超过 86400 秒。");
+            Need(tout-tin>=0.04,at+"的 out 必须比 in 至少晚 0.04 秒。");
+            total+=tout-tin;
+            cuts.Add(new Map{{"file",file},{"in",tin},{"out",tout}});
+            args.Add(file);args.Add(tin.ToString("R",System.Globalization.CultureInfo.InvariantCulture));args.Add(tout.ToString("R",System.Globalization.CultureInfo.InvariantCulture));
+        }
+        var status=Call(false,"status");
+        Need(Field(status,"path")!="","请打开已保存的工程。");
+        if(!apply)return new {preview=true,action="assemble",sequence=name,count=cuts.Count,seconds=Math.Round(total,3),cuts,target=status};
+        return Call(false,"assemble",name,"",0,Field(status,"path"),"","pr",args.ToArray());
+    }
     static object Execute(bool ps,string[] argv){
         string op=argv[0];
         var a=argv.Skip(1).ToList();
@@ -440,6 +490,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
             return Call(ps,op);
         }
         if(!ps&&op=="inspect"){Need(!apply&&a.Count==1,"adobe pr inspect <工程.prproj>");return Inspect(a[0]);}
+        if(!ps&&op=="assemble")return PrAssemble(a,apply);
         var writes=ps?new[]{"show","hide","open","export"}:new[]{"import","marker"};
         Need(writes.Contains(op),"未知操作，请运行 adobe --help。");
         if(!ps&&op=="import")return PrImport(a,apply);
