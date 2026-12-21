@@ -238,6 +238,8 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
             if(note!=null)row["note"]=note;
             rows.Add(row);
         }
+        if(!only.HasValue||only.Value==Interaction.Headless)
+            rows.Add(new Map{{"command","job list|status|wait|cancel"},{"interaction","headless"},{"preview","headless"},{"note","读写 %APPDATA%\\AdobeCLI\\jobs；cancel 只终止 aerender、iedt 的进程树。"}});
         if(!only.HasValue||only.Value==Interaction.Launch)
             rows.Add(new Map{{"command","cc launch"},{"interaction","launch"},{"preview","headless"},{"note",InteractionNote("cc.launch")}});
         var max=MaxInteraction();

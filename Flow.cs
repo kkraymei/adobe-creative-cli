@@ -228,6 +228,7 @@ partial class Adobe {
             Need(FlowApps.Contains(args[0]),"步骤 "+id+" 的应用必须是 "+String.Join("、",FlowApps)+" 之一。");
             Need(!args.Contains("--apply"),"步骤 "+id+" 不要写 --apply，由 adobe flow --apply 统一控制。");
             Need(!args.Any(a=>a=="--retries"||a.StartsWith("--retries=",StringComparison.Ordinal)||a=="--retry-delay-ms"||a.StartsWith("--retry-delay-ms=",StringComparison.Ordinal)),"步骤 "+id+" 不要写重试参数，请用 adobe flow --retries 和 --retry-delay-ms 统一控制。");
+            Need(!args.Contains("--async"),"步骤 "+id+" 不能使用 --async，Flow 需要每步的结果。");
             Need(!args.Any(a=>a=="-"),"步骤 "+id+" 不能从管道读取，请用 ${步骤.outputs} 引用前一步。");
             foreach(var a in args)foreach(Match r in FlowRef.Matches(a)){
                 string target=r.Groups[1].Value,path=r.Groups[2].Value.Substring(1);

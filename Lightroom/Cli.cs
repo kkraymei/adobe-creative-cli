@@ -32,6 +32,8 @@ internal static partial class Cli {
   lr develop --selected --expect 3 --exposure 0.5 --apply
 审批计划（develop、auto、preset apply、rate）：
   lr develop --ids 12,34 --exposure 0.5 --plan D:\plans\p1.json   记录当前值，写计划
+  lr develop --ids 12,34 --exposure 0.3 --relative --plan p2.json   参数为增量，按每张当前值算目标
+  计划检查单次改动：曝光不超过 1.5 EV，其余滑块不超过 40；--max-change exposure=2,contrast=60 放宽
   lr approve D:\plans\p1.json    你本人在终端核对差异表，输入摘要前 6 位批准
   lr apply D:\plans\p1.json      漂移检查、建快照、写入、回读校验，仅能执行一次
   lr rollback D:\plans\p1.json [--force]   按快照或原值恢复
@@ -56,7 +58,7 @@ internal static partial class Cli {
         while (q.Count>0) {
             var key=q.Dequeue();
             Check(key.StartsWith("--") && key.Length>2 && !o.ContainsKey(key), "无效或重复的参数 "+key);
-            if (key=="--selected" || key=="--apply" || key=="--refresh" || key=="--by-id") o.Add(key,"true");
+            if (key=="--selected" || key=="--apply" || key=="--refresh" || key=="--by-id" || key=="--relative") o.Add(key,"true");
             else {
                 Check(q.Count>0 && !q.Peek().StartsWith("--") && !String.IsNullOrWhiteSpace(q.Peek()),key+" 缺少值。");
                 o.Add(key,q.Dequeue());
@@ -193,7 +195,11 @@ internal static partial class Cli {
         if(o.ContainsKey("--expect")) expected=Number(Take(o,"--expect"),1,Int32.MaxValue,"--expect");
         Check(!selected || !apply || expected.HasValue,"执行选区操作前请用 --expect 指定照片数量。");
         var planFile=Take(o,"--plan");
+        bool relative=Take(o,"--relative")!=null;
+        var maxChange=Take(o,"--max-change");
         End(o);
+        Check(planFile!=null || !relative && maxChange==null,"--relative 和 --max-change 只能与 --plan 同用。");
+        Check(op=="develop" || !relative && maxChange==null,"--relative 和 --max-change 只适用于 develop。");
         Check(planFile==null || !apply,"--plan 只生成计划，不能与 --apply 同用。");
         Check(planFile==null || Plans.Plannable.Contains(op),"--plan 适用于 develop、auto、preset apply、rate。");
         // Catalog edits from agents and scripts go through an approved plan (export only writes new files).
@@ -208,7 +214,7 @@ internal static partial class Cli {
         Check(ids.All(x=>System.Text.RegularExpressions.Regex.IsMatch(x,@"\A[1-9][0-9]*\z"))
             && ids.Distinct().Count()==ids.Count,"照片 ID 必须为不重复的正整数。");
         Check(!expected.HasValue || expected==ids.Count,"照片数量与 --expect 不符。");
-        if(planFile!=null) return Plans.Create(planFile,op,tool,args,ids,lr);
+        if(planFile!=null) return Plans.Create(planFile,op,tool,args,ids,lr,relative,Plans.ParseMaxChange(maxChange,args));
         int size=byId?1:(op=="develop"||op=="auto")?100:1000;
         if (!apply) {
             if(byId){

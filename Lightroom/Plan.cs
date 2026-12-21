@@ -42,6 +42,38 @@ internal static class Plans {
     }
     static bool DevelopKind(string op){return op!="rate";}
 
+    // 单次改动上限：防止一份计划把照片改得面目全非。--max-change 只能放宽或收紧列出的滑块。
+    internal const decimal DefaultExposureChange=1.5m,DefaultSliderChange=40m;
+    static decimal SliderMax(string key){return key=="Exposure2012"?5m:100m;}
+    static decimal Num(object v){return v==null?0m:Convert.ToDecimal(v,CultureInfo.InvariantCulture);}
+    internal static Map ParseMaxChange(string text,Map parameters){
+        var limits=new Map();
+        foreach(var key in parameters.Keys)limits[key]=key=="Exposure2012"?DefaultExposureChange:DefaultSliderChange;
+        if(text==null)return limits;
+        foreach(var part in text.Split(',')){
+            var kv=part.Split('=');
+            Check(kv.Length==2,"--max-change 格式为 exposure=2,contrast=60");
+            string name=kv[0].Trim().ToLowerInvariant();
+            string key=parameters.Keys.FirstOrDefault(k=>k.Replace("2012","").ToLowerInvariant()==name);
+            Check(key!=null,"--max-change 的 "+name+" 不在本次调整的参数中。");
+            decimal n;
+            Check(Decimal.TryParse(kv[1].Trim(),NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out n)&&n>0&&n<=2*SliderMax(key),
+                "--max-change "+name+" 须为 0 至 "+(2*SliderMax(key))+" 的正数。");
+            limits[key]=n;
+        }
+        return limits;
+    }
+    // 每张照片的目标值；增量模式按当前值相加并截断到滑块范围。缺省值按 Lightroom 默认 0 计。
+    static Map Target(Map parameters,Map before,bool relative){
+        var after=new Map();
+        foreach(var kv in parameters){
+            decimal v=relative?Num(Json.Get(before,kv.Key))+Num(kv.Value):Num(kv.Value);
+            decimal max=SliderMax(kv.Key);
+            after[kv.Key]=Math.Max(-max,Math.Min(max,v));
+        }
+        return after;
+    }
+
     // Current state per photo: filename, display values, and a fingerprint of everything the operation can touch.
     sealed class State {public string File;public Map Values;public string Print;}
     static Dictionary<string,State> Capture(Bridge lr,string op,IList<string> ids,string catalog){
@@ -85,22 +117,41 @@ internal static class Plans {
         return m;
     }
 
-    internal static int Create(string file,string op,string tool,Map parameters,List<string> ids,Bridge lr){
+    internal static int Create(string file,string op,string tool,Map parameters,List<string> ids,Bridge lr,bool relative=false,Map limits=null){
         Check(Plannable.Contains(op),"--plan 适用于 develop、auto、preset apply、rate。");
         Check(ids.Count<=3000,"单个计划最多 3000 张，请拆分。");
         var catalog=Json.Get(lr.Call("get_catalog_info",new Map()),"path") as string;
         Check(!String.IsNullOrEmpty(catalog),"无法确定当前目录。");
         var states=Capture(lr,op,ids,catalog);
+        var targets=new Dictionary<string,Map>();
+        if(op=="develop"){
+            if(limits==null)limits=ParseMaxChange(null,parameters);
+            var over=new List<string>();
+            foreach(var id in ids){
+                var before=Shown_(op,parameters,states[id].Values);
+                var after=Target(parameters,before,relative);
+                foreach(var kv in after){
+                    decimal change=Math.Abs(Num(kv.Value)-Num(Json.Get(before,kv.Key)));
+                    if(change>Num(limits[kv.Key]))over.Add(id+":"+kv.Key.Replace("2012","")+" 变化 "+change.ToString("0.##",CultureInfo.InvariantCulture));
+                }
+                targets[id]=after;
+            }
+            Check(over.Count==0,"以下改动超过单次上限（曝光 "+DefaultExposureChange+" EV、其余 "+DefaultSliderChange+"，可用 --max-change 调整），未生成计划: "+String.Join("; ",over.Take(20))+(over.Count>20?" …共 "+over.Count+" 处":""));
+        }
         var doc=new Map{
             {"kind","lr-plan"},{"version",1},{"created",DateTime.UtcNow.ToString("o")},
             {"expires",DateTime.UtcNow.Add(Approval.Lifetime).ToString("o")},
             {"catalog",catalog},{"op",op},{"tool",tool},{"parameters",parameters},
-            {"items",ids.Select(id=>new Map{{"id",id},{"filename",states[id].File},
-                {"before",Shown_(op,parameters,states[id].Values)},{"state",states[id].Print}}).ToList()}};
+            {"items",ids.Select(id=>{
+                var item=new Map{{"id",id},{"filename",states[id].File},
+                    {"before",Shown_(op,parameters,states[id].Values)},{"state",states[id].Print}};
+                if(targets.ContainsKey(id))item["after"]=targets[id];
+                return item;}).ToList()}};
+        if(op=="develop"){doc["mode"]=relative?"relative":"absolute";doc["max_change"]=limits;}
         string path=Path.GetFullPath(file);
         string digest=Approval.WritePlan(path,Json.Encode(doc));
         Console.WriteLine(Json.Encode(new {plan=path,sha256=digest,code=digest.Substring(0,Approval.CodeLength),status="pending",
-            op,count=ids.Count,parameters,next="由你本人运行: lr approve \""+path+"\" ；之后: lr apply \""+path+"\""}));
+            op,mode=Json.Get(doc,"mode"),count=ids.Count,parameters,next="由你本人运行: lr approve \""+path+"\" ；之后: lr apply \""+path+"\""}));
         return 0;
     }
 
@@ -130,7 +181,10 @@ internal static class Plans {
         var s=new StringBuilder();
         s.AppendLine("Lightroom 计划  "+op+"  共 "+items.Count+" 张");
         s.AppendLine("目录      "+plan["catalog"]);
-        if(op=="develop")s.AppendLine("设为      "+String.Join("  ",p.Select(kv=>kv.Key.Replace("2012","")+"="+Value(kv.Value))));
+        bool rel="relative".Equals(Json.Get(plan,"mode"));
+        if(op=="develop")s.AppendLine((rel?"增量      ":"设为      ")+String.Join("  ",p.Select(kv=>kv.Key.Replace("2012","")+"="+(rel&&Num(kv.Value)>0?"+":"")+Value(kv.Value))));
+        var caps=Json.Get(plan,"max_change") as Map;
+        if(caps!=null)s.AppendLine("单次上限  "+String.Join("  ",caps.Select(kv=>kv.Key.Replace("2012","")+" ±"+Value(kv.Value))));
         if(op=="auto")s.AppendLine("自动调整  "+(true.Equals(Json.Get(p,"tone"))?"色调 ":"")+(true.Equals(Json.Get(p,"white_balance"))?"白平衡":""));
         if(op=="preset apply")s.AppendLine("预设      "+(Json.Get(p,"preset_uuid")??((Json.Get(p,"preset_folder")!=null?p["preset_folder"]+" / ":"")+p["preset_name"]))+"（预设包含的参数全部覆盖）");
         if(op=="rate")s.AppendLine("设为      "+(p.ContainsKey("rating")?"★"+p["rating"]+" ":"")+(p.ContainsKey("flag")?"旗标 "+p["flag"]:""));
@@ -138,7 +192,8 @@ internal static class Plans {
         foreach(var it in items.Take(Shown)){
             var before=Json.Get(it,"before") as Map??new Map();
             string change;
-            if(op=="develop")change=String.Join("  ",p.Select(kv=>kv.Key.Replace("2012","")+" "+Value(Json.Get(before,kv.Key))+"→"+Value(kv.Value)));
+            var target=Json.Get(it,"after") as Map??p;
+            if(op=="develop")change=String.Join("  ",p.Select(kv=>kv.Key.Replace("2012","")+" "+Value(Json.Get(before,kv.Key))+"→"+Value(Json.Get(target,kv.Key))));
             else if(op=="rate")change="★"+Value(Json.Get(before,"rating"))+" "+Pick(Json.Get(before,"pick"))+" → "+
                 (p.ContainsKey("rating")?"★"+p["rating"]:"★"+Value(Json.Get(before,"rating")))+" "+(p.ContainsKey("flag")?p["flag"]:Pick(Json.Get(before,"pick")));
             else if(op=="auto")change="当前 "+String.Join(" ",before.Where(kv=>kv.Value!=null).Select(kv=>kv.Key.Replace("2012","")+"="+Value(kv.Value)));
@@ -167,6 +222,8 @@ internal static class Plans {
         string op=(string)plan["op"],tool=(string)plan["tool"];
         var p=(Map)plan["parameters"];
         var ids=Items(plan).Select(it=>Id(it["id"])).ToList();
+        // develop 计划逐张记录目标值（增量模式下各不相同）；旧计划没有 after 时用统一参数。
+        var targets=Items(plan).ToDictionary(it=>Id(it["id"]),it=>Json.Get(it,"after") as Map??p);
         using(var lr=new Bridge(seconds)){
             string catalog=Catalog(lr,plan);
             var now=Capture(lr,op,ids,catalog);
@@ -190,7 +247,7 @@ internal static class Plans {
                 for(int i=0;i<ids.Count;i+=size){
                     var batch=ids.Skip(i).Take(size).ToList();
                     Map request;
-                    if(op=="develop")request=new Map{{"items",batch.Select(id=>new Map{{"photo_id",id},{"settings",p}}).ToList()}};
+                    if(op=="develop")request=new Map{{"items",batch.Select(id=>new Map{{"photo_id",id},{"settings",targets[id]}}).ToList()}};
                     else {request=new Map(p);request["photo_ids"]=batch;}
                     var r=lr.Call(tool,request,catalog);
                     reports.Add(r);
@@ -206,7 +263,7 @@ internal static class Plans {
                 var after=Capture(lr,op,ids,catalog);
                 receipt["after"]=ids.ToDictionary(id=>id,id=>(object)after[id].Print);
                 var mismatch=new List<string>();
-                if(op=="develop")foreach(var id in completed)foreach(var kv in p){
+                if(op=="develop")foreach(var id in completed)foreach(var kv in targets[id]){
                     object v;
                     if(!after[id].Values.TryGetValue(kv.Key,out v)||v==null||Math.Abs(Convert.ToDecimal(v)-Convert.ToDecimal(kv.Value))>0.0001m)mismatch.Add(id+":"+kv.Key);
                 }

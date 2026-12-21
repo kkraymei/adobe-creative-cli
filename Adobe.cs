@@ -21,6 +21,8 @@ partial class Adobe {
   adobe doctor                        检查应用与命令路径
   adobe commands [--level 等级]       列出命令交互分级 headless|host|launch|human
                                       设 ADOBE_MAX_INTERACTION=等级 可拒绝超出上限的命令
+  adobe <长任务> --apply --async       ae aerender|render、pr export、ps batch|export、iedt batch|export 后台执行
+  adobe job list | status ID | wait ID [--timeout 毫秒] | cancel ID   查询或等待后台任务；仅 aerender、iedt 可取消
   adobe cc list | versions | status | plugins | doctor
   adobe cc ready 应用... [--timeout 毫秒]  等待 CEP 心跳
   adobe cc launch 应用...             默认预览，--apply 启动，应用可能联网
@@ -512,6 +514,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
             }
             if(app=="uxp")return UxpCommand(argv.Skip(1).ToArray());
             if(app=="flow")return Flow(argv.Skip(1).ToArray());
+            if(app=="job")return JobCommand(argv.Skip(1).ToArray());
             Need(FlowApps.Contains(app),"使用 adobe --help 查看命令。");
             var forward=new List<string>();
             bool hasRetries=false,hasRetryDelay=false;
@@ -557,17 +560,28 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
                 forward.Add(raw);
             }
             if(forward.Count==0||forward[0]=="--help"){Console.WriteLine(AllHelp);return 0;}
+            bool background=forward.Remove("--async");
+            Need(!forward.Contains("--async"),"--async 只能指定一次。");
             GuardInteraction(app,forward);
             Directory.CreateDirectory(Root);
+            if(background){
+                // 子进程收到原命令（保留 --backend、重试参数），只去掉 --async。
+                var child=new List<string>(argv);child.Remove("--async");
+                Console.WriteLine(Json.Encode(JobSubmit(child,app+"."+forward[0])));
+                return 0;
+            }
             // aerender 用独立引擎，不经过 AE 的 CEP 通道；单独加锁，长时间渲染不阻塞 ae status 等查询。
             string lockName=app=="ae"&&forward[0]=="aerender"?"aerender":app;
             using(var mutex=new FileStream(Path.Combine(Root,lockName+".lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None)){
                 var av=forward.ToArray();
                 var result=Dispatch(app,av);
+                // 执行类命令附上完成凭证；产物核验失败时以 3 报告，结果照常输出。
+                bool outputsOk=!av.Contains("--apply")||AddCompletion(result as Map);
                 Console.WriteLine(Json.Encode(result));
                 // 批处理部分失败时返回 3，与 lr 的"可能部分完成"一致。
                 var map=result as Map;
                 if(map!=null&&map.ContainsKey("partial")&&true.Equals(map["partial"]))return 3;
+                if(!outputsOk)return 3;
             }
             return 0;
         }catch(Exception e){
@@ -580,6 +594,8 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
             if(e.Data!=null&&e.Data.Contains(RetryStagingKey))error["staging"]=e.Data[RetryStagingKey];
             if(e.Data!=null&&e.Data.Contains(AeRenderLogKey))error["log"]=e.Data[AeRenderLogKey];
             if(e.Data!=null&&e.Data.Contains(RetryDialogsKey))error["dialogsDismissed"]=e.Data[RetryDialogsKey];
+            string stage=ErrorStage(e);
+            if(stage!=null)error["stage"]=stage;
             if(e.Data!=null&&e.Data.Contains(InteractionKey)){error["interaction"]=e.Data[InteractionKey];error["maxInteraction"]=e.Data[MaxInteractionKey];}
             Console.Error.WriteLine(Json.Encode(error));return e is ArgumentException?2:1;
         }
