@@ -171,6 +171,47 @@ partial class Adobe {
         }
     }
 
+    // pr encode 返回 jobId 只说明 Premiere 交出了任务。Media Encoder 会静默拒收部分预设
+    // （实测 HEVC「Match Source - High Bitrate」）：jobId 照常返回，ME 队列却是空的，me wait 只能空等到超时。
+    // 交出后确认 ME 真的接手：成片文件出现，或 ME 报告队列正在编码，即确认；
+    // ME 扩展在线却连续 20 秒空闲、文件也没出现，判为没收到任务。ME 扩展始终不在线时，以文件为准等 120 秒。
+    const int EncodeConfirmMs=120000,EncodeIdleMs=20000;
+    static void PrEncodeConfirm(Map result,string target){
+        var clock=Stopwatch.StartNew();
+        long idleSince=-1;string state=null;
+        string job=Field(result,"jobId");
+        string hint="任务（jobId "+job+"）已交给 Media Encoder，但 ME 没有开始编码 "+target+"。常见原因是 ME 拒收了该预设（本机 HEVC「Match Source - High Bitrate」会被静默丢弃），可换 H.264 预设重试；也可在 ME 队列里查看。";
+        while(true){
+            if(File.Exists(target)){
+                result["started"]=true;result["confirm"]="output-appeared";
+                result["confirmSeconds"]=Math.Round(clock.Elapsed.TotalSeconds,1);
+                return;
+            }
+            long now=clock.ElapsedMilliseconds;
+            if(true.Equals(CcState(FlowReadyFindApp("me"))["ready"])){
+                bool? running=null;
+                try{
+                    var st=CallOnce(false,"status","","",0,"","","me",null,5);
+                    state=Field(st,"state");
+                    if(st.ContainsKey("running")&&st["running"] is bool)running=(bool)st["running"];
+                }catch(Exception){}   // ME 正忙于别的请求或暂时没回：这一轮不下结论。
+                if(running==true){
+                    result["started"]=true;result["confirm"]="me-running";
+                    result["confirmSeconds"]=Math.Round(clock.Elapsed.TotalSeconds,1);
+                    return;
+                }
+                if(running==false){
+                    if(idleSince<0)idleSince=now;
+                    else if(now-idleSince>=EncodeIdleMs)
+                        throw RetryMark(new InvalidOperationException(hint+"（ME 已空闲 "+(EncodeIdleMs/1000)+" 秒，状态 "+state+"）"),false,true,"encode-not-started");
+                }
+            }else idleSince=-1;
+            if(now>=EncodeConfirmMs)
+                throw RetryMark(new TimeoutException(hint+"（"+(EncodeConfirmMs/1000)+" 秒内成片文件没有出现"+(state==null?"，且 ME 的 Adobe CLI 扩展不在线，无法查看队列":"")+"）"),false,true,"encode-not-started");
+            Thread.Sleep(1000);
+        }
+    }
+
     // ---------- 异步任务 ----------
     static readonly HashSet<string> AsyncCommands=new HashSet<string>(StringComparer.Ordinal){
         "ae.aerender","ae.render","pr.export","ps.batch","ps.export","iedt.batch","iedt.export"};

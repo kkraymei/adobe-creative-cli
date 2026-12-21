@@ -217,6 +217,31 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         }
         return false;
     }
+    // CEP 扩展心跳每 3 秒一次。宿主在运行、扩展却已停跳时，请求永远不会被认领，不必空等认领超时再重试。
+    // 两种情形判为失效：本次启动后写过心跳但已超过 15 秒未更新（扩展中途死掉）；
+    // 宿主已运行 90 秒仍一次心跳都没有（扩展没加载）。宿主刚启动、尚未加载扩展时照常等待。
+    const int CepStaleMs=15000,CepWarmupMs=90000;
+    static string CepStale(string module){
+        if(module=="ps")return null;
+        // 心跳新鲜时直接放行：只读一次文件时间，正常请求不付进程查询和安装目录查找的开销。
+        if((DateTime.UtcNow-File.GetLastWriteTimeUtc(Path.Combine(Root,module+"-ready"))).TotalMilliseconds<=CepStaleMs)return null;
+        var app=FlowReadyFindApp(module);
+        if(app==null)return null;
+        var start=CcStarted(app);
+        if(!start.HasValue)return null;
+        DateTime now=DateTime.UtcNow,stamp=File.GetLastWriteTimeUtc(Path.Combine(Root,module+"-ready"));
+        double age=(now-stamp).TotalMilliseconds,up=(now-start.Value).TotalMilliseconds;
+        string name=module=="pr"?"Premiere":module=="me"?"Media Encoder":module=="ae"?"After Effects":module=="br"?"Bridge":module=="au"?"Audition":module;
+        string fix="请在 "+name+" 里关闭再打开 窗口 > 扩展 > Adobe CLI";
+        // 实测：Premiere 从工作区恢复出空白的 Adobe CLI 浮动面板时，扩展写一次心跳后即停；关掉该面板再从菜单重开即恢复。
+        if(module=="pr")fix="若 Premiere 里有空白的 Adobe CLI 浮动面板，先关掉它；然后从 窗口 > 扩展 > Adobe CLI 重新打开";
+        fix+="。仍无心跳时重启 "+name;
+        if(stamp>=start.Value&&age>CepStaleMs)
+            return module+" CEP 扩展心跳已停 "+(long)(age/1000)+" 秒（"+name+" 仍在运行），请求不会被认领。"+fix+"。";
+        if(stamp<start.Value&&up>CepWarmupMs)
+            return name+" 已运行 "+(long)(up/1000)+" 秒，Adobe CLI 扩展仍无心跳，请求不会被认领。"+fix+"。";
+        return null;
+    }
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     static extern bool IsWindowEnabled(IntPtr hwnd);
     static bool BridgeBlocked(){
@@ -266,7 +291,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
             }
         }
     }
-    static Map CallOnce(bool ps,string action,string value="",string doc="",int width=0,string project="",string seq="",string module="pr",string[] args=null){
+    static Map CallOnce(bool ps,string action,string value="",string doc="",int width=0,string project="",string seq="",string module="pr",string[] args=null,int claimLimit=0){
         if(ps&&UseUxpBackend){
             if(Environment.GetEnvironmentVariable("ADOBE_FLOW_CHILD")=="1"){
                 if(!true.Equals(CcState(FlowReadyFindApp("ps"))["uxpReady"]))
@@ -296,7 +321,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         string stem=Path.Combine(Root,module+"-"+id),output=stem+".json",pending=stem+".in",withdrawn=script?null:stem+".withdrawn",input=script?stem+".jsx":Path.Combine(Root,module+"-request.json");
         bool ownsInput=false,ownsWithdrawn=false,claimDetected=false;
         // 仅状态查询允许较慢的宿主初始化。单次提交不重发；已标记可重试的未认领错误由外层 Call 重新提交。
-        int claimSeconds=action=="status" && module!="au"?60:20;
+        int claimSeconds=claimLimit>0?claimLimit:action=="status" && module!="au"?60:20;
         var expires=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+claimSeconds*1000;
         var q=new {id,action,value,doc,width,path=value,project,seq,expires,args};
         var clock=Stopwatch.StartNew();
@@ -313,13 +338,15 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         }else{
             if(File.Exists(input)||Directory.GetFiles(Root,module+"-*.running").Length>0)
                 throw RetryMark(new ArgumentException("上一条 "+module+" 请求仍在处理中，请检查应用。"),true,false,"host-busy");
+            string stale=CepStale(module);
+            if(stale!=null)throw RetryMark(new TimeoutException(stale),false,false,"heartbeat-stale");
             File.WriteAllText(pending,Json.Encode(q),new UTF8Encoding(false));
             File.Move(pending,input);
             ownsInput=true;
         }
         // 查找进程约 20 ms，只在请求 1.5 秒内未被扩展认领时检查一次，正常请求不再付这笔开销。
         bool checkedProcess=script;
-        long nextDialogCheck=0;
+        long nextDialogCheck=0,nextBeatCheck=2000;
         try{
             var nextBridgeCheck=3000L;
             while(clock.Elapsed.TotalSeconds<(action=="batch"?3600:action=="render"||action=="export"?1800:action=="action"?600:(action=="import"?600:(action=="open"||action=="subject"||action=="save-as"||action=="psd"||action=="encode")?120:action=="assemble"||action=="import-xml"||action=="import-ae"?600:claimSeconds+2))){
@@ -334,6 +361,23 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
                 if(module=="br" && clock.ElapsedMilliseconds>=nextBridgeCheck && File.Exists(input)){
                     nextBridgeCheck=clock.ElapsedMilliseconds+2000;
                     if(BridgeBlocked())throw new InvalidOperationException("Bridge 主窗口已禁用，请检查并处理启动脚本提示或其他模态对话框，再重试。");
+                }
+                // 等待认领期间扩展停跳（或宿主启动后始终没加载扩展）：原子撤回请求后立即失败，不等满认领超时。
+                if(!script && ownsInput && clock.ElapsedMilliseconds>=nextBeatCheck){
+                    nextBeatCheck=clock.ElapsedMilliseconds+1000;
+                    string stale=CepStale(module);
+                    if(stale!=null){
+                        bool moved=false;
+                        try{File.Move(input,withdrawn);moved=true;}
+                        catch(FileNotFoundException){ownsInput=false;claimDetected=true;}
+                        catch(DirectoryNotFoundException){ownsInput=false;claimDetected=true;}
+                        catch(IOException){}
+                        catch(UnauthorizedAccessException){}
+                        if(moved){
+                            ownsInput=false;ownsWithdrawn=true;
+                            throw RetryMark(new TimeoutException(stale),false,false,"heartbeat-stale");
+                        }
+                    }
                 }
                 if(!script && ownsInput && clock.Elapsed.TotalSeconds>=claimSeconds){
                     bool moved=false;
