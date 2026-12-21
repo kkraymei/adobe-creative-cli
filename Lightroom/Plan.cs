@@ -8,14 +8,14 @@ using System.Security.Cryptography;
 using System.Text;
 using Map = System.Collections.Generic.Dictionary<string, object>;
 
-// Plan, approve, apply and rollback for catalog edits (develop, auto, preset apply, rate). See Approval.cs.
+// Plan, approve, apply and rollback for catalog edits (develop, auto, preset apply, rate, import). See Approval.cs.
 //   lr develop --ids 1,2 --exposure 0.5 --plan p.json   reads current state, writes the plan
 //   lr approve p.json [--code X]                        a person confirms in a terminal, or --code records their approval given in chat
 //   lr apply p.json [--apply]                           preview; with --apply: drift check, snapshots, write, verify, receipt
 //   lr rollback p.json [--apply]                        preview; with --apply: restores the state recorded in the plan
-internal static class Plans {
+internal static partial class Plans {
     internal const string DirectApplyVariable="LR_DIRECT_APPLY";
-    internal static readonly string[] Plannable={"develop","auto","preset apply","rate"};
+    internal static readonly string[] Plannable={"develop","auto","preset apply","rate","import"};
     static readonly string[] AutoKeys={"Exposure2012","Contrast2012","Highlights2012","Shadows2012","Whites2012","Blacks2012",
         "Vibrance","Saturation","WhiteBalance","Temperature","Tint","IncrementalTemperature","IncrementalTint"};
     const int Shown=30;
@@ -176,6 +176,7 @@ internal static class Plans {
     static string Pick(object v){var n=v==null?0:Convert.ToInt32(v);return n==1?"pick":n==-1?"reject":"none";}
     static string Summary(Map plan){
         string op=(string)plan["op"];
+        if(op=="import")return ImportSummary(plan);
         var p=(Map)plan["parameters"];
         var items=Items(plan);
         var s=new StringBuilder();
@@ -342,7 +343,7 @@ internal static class Plans {
         string path=Path.GetFullPath(file);
         var plan=Load(path);
         string status=Approval.Status(path);
-        var ids=Items(plan).Select(it=>Id(it["id"])).ToList();
+        var ids=(string)plan["op"]=="import"?new List<string>():Items(plan).Select(it=>Id(it["id"])).ToList();
         bool ready=verb=="apply"?status=="approved":status=="applied";
         Console.WriteLine(Json.Encode(new Map{{"preview",true},{"action",verb},{"plan",path},{"op",plan["op"]},{"status",status},
             {"ready",ready},{"count",ids.Count},{"ids",String.Join(",",ids)},{"expires",plan["expires"]}}));
@@ -368,7 +369,8 @@ internal static class Plans {
         }
         if(verb=="approve"){var plan=Load(file);return Approval.Approve(Path.GetFullPath(file),Summary(plan),Expires(plan),code);}
         if(!apply)return Preview(file,verb);
-        if(verb=="apply")return Apply(file,seconds);
-        return Rollback(file,force,seconds);
+        bool import="import".Equals(Json.Get(Load(file),"op"));
+        if(verb=="apply")return import?ApplyImport(file,seconds):Apply(file,seconds);
+        return import?RollbackImport(file,force,seconds):Rollback(file,force,seconds);
     }
 }

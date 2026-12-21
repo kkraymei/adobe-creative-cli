@@ -112,12 +112,12 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         foreach(var op in new[]{"status","detect","read","inspect","write","save","create"})add("acr."+op,Def(null,false,CommandFlow.Offline));
         add("acr.open",Def(null,false,CommandFlow.AcrOpen));
 
-        foreach(var op in new[]{"status","read","inspect","export","preset","batch","apply"})add("iedt."+op,Def(null,false,CommandFlow.IedtTool));
+        foreach(var op in new[]{"status","read","inspect","export","preset","batch","apply","rollback"})add("iedt."+op,Def(null,false,CommandFlow.IedtTool));
 
         // Lightroom 的 lr.exe 自带参数校验；这里登记哪些操作需要已安装的 Lightroom。
         add("lr.--version",Def(null,false,CommandFlow.OfflinePreviewAware));add("lr.tools",Def(null,false,CommandFlow.OfflinePreviewAware));
-        foreach(var op in new[]{"status","selected","search","review","workflow","apply","rollback"})add("lr."+op,Def(null,false,CommandFlow.Installed));
-        // 审批须由人在交互终端输入摘要；不接触 Lightroom。
+        foreach(var op in new[]{"status","selected","search","review","workflow","apply","rollback","import"})add("lr."+op,Def(null,false,CommandFlow.Installed));
+        // 审批：人在交互终端输入摘要，或在对话中批准后由 AI 用 --code 记录；不接触 Lightroom。
         add("lr.approve",Def(null,false,CommandFlow.Offline));
         add("lr.preset",Def(null,false,CommandFlow.LrPreset));add("lr.call",Def(null,false,CommandFlow.LrCall));
         foreach(var op in new[]{"auto","develop","rate","export"})add("lr."+op,Def(null,false,CommandFlow.LrSelected));
@@ -154,8 +154,10 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         {"pr.encode","--apply 时 Media Encoder 未运行会由 Premiere 启动它（launch）；已运行时按 host 处理。"},
         {"me.wait","只轮询输出文件并做结构核验，不连接 Media Encoder。"},
         {"iedt","Sony Edit 运行在私有桌面，不占用用户桌面和焦点。"},
-        {"iedt.apply","执行已由人批准的 IEDT 计划（iedt batch|export|preset ... --plan 生成，iedt approve 批准）。"},
-        {"lr.approve","须由人在交互终端核对差异并输入摘要前 6 位；AI 与脚本调用会被拒绝。"},
+        {"iedt.apply","不带 --apply 只预览；--apply 执行已批准的 IEDT 计划（iedt batch|export|preset ... --plan 生成，iedt approve 批准）。"},
+        {"iedt.rollback","不带 --apply 只预览；--apply 把计划新建的文件移到回收站，之后被改过的文件保留。"},
+        {"lr.import","原位导入文件或文件夹；AI 与脚本用 --plan 生成计划，批准后 lr apply，回滚从目录移除本次新导入的照片。"},
+        {"lr.approve","由人在交互终端核对差异并输入摘要前 6 位；或在用户于对话中批准该计划后，由 AI 加 --code 摘要前6位 记录。"},
         {"lr.apply","--apply 执行已批准的计划：漂移检查、快照、写入、回读校验，只能执行一次；不带 --apply 只读批准状态。"},
         {"pdf","通过 Acrobat IAC 在后台处理，不打开文档窗口；焦点行为尚未逐项实测。"},
         {"ps","Photoshop CEP 未就绪时，普通 ps 命令会以 JSX 方式启动 Photoshop（launch）；ADOBE_MAX_INTERACTION 低于 launch 或在 Flow 中时禁止这种启动。"}

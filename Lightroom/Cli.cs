@@ -23,6 +23,7 @@ internal static partial class Cli {
   lr preset apply ""预设名称"" --selected [--folder 分组]
   lr preset apply --uuid 预设UUID --selected
   lr export --selected --output D:\Photos [--quality 95] [--format jpeg|png|tiff|original]
+  lr import --path D:\Photos\Out [--collection 名称] [--plan p.json | --apply]   原位导入文件或文件夹（递归）
   lr export --ids 12,34 --output D:\Photos --by-id [--format jpeg|png] [--apply]
 调色参数为绝对值。exposure 范围 -5 至 5，其余范围 -100 至 100
   --contrast --highlights --shadows --whites --blacks --texture
@@ -30,7 +31,7 @@ internal static partial class Cli {
 写入默认仅预览。指定 --ids 或 --selected 二选一。执行时追加 --apply
 选区执行必须同时指定 --expect 张数。导出跳过同名文件。
   lr develop --selected --expect 3 --exposure 0.5 --apply
-审批计划（develop、auto、preset apply、rate）：
+审批计划（develop、auto、preset apply、rate、import）：
   lr develop --ids 12,34 --exposure 0.5 --plan D:\plans\p1.json   记录当前值，写计划
   lr develop --ids 12,34 --exposure 0.3 --relative --plan p2.json   参数为增量，按每张当前值算目标
   计划检查单次改动：曝光不超过 1.5 EV，其余滑块不超过 40；--max-change exposure=2,contrast=60 放宽
@@ -184,6 +185,29 @@ internal static partial class Cli {
             report["file_verified"]=true;
         }
     }
+    // 导入：原位导入文件或文件夹。AI 与脚本须走计划（lr import --path X --plan p.json），回滚时从目录移除本次新导入的照片。
+    static int Import(Dictionary<string,string> o, Bridge lr) {
+        var source=Take(o,"--path");
+        Check(source!=null,"导入需要 --path 文件或文件夹。");
+        var collection=Take(o,"--collection");
+        var planFile=Take(o,"--plan");
+        bool apply=Take(o,"--apply")!=null;
+        End(o);
+        Check(planFile==null || !apply,"--plan 只生成计划，不能与 --apply 同用。");
+        if(planFile!=null) return Plans.CreateImport(planFile,source,collection,lr);
+        var full=Path.GetFullPath(source).TrimEnd('\\');
+        var files=Plans.ImportFiles(full);
+        var args=new Map{{"source_path",full}};
+        if(collection!=null) args["collection_name"]=collection;
+        if(!apply) {
+            Console.WriteLine(Json.Encode(new {preview=true,tool="import_photos",count=files.Count,parameters=args,files}));
+            return 0;
+        }
+        if(!Approval.DirectAllowed(Plans.DirectApplyVariable)) throw new ArgumentException(Plans.GateMessage);
+        var result=lr.Call("import_photos",args);
+        Console.WriteLine(Json.Encode(result));
+        return true.Equals(Json.Get(result,"success")) && !NonEmpty(Json.Get(result,"failed")) ? 0 : 3;
+    }
     static int Write(string op, Dictionary<string,string> o, string preset, Bridge lr) {
         var args=new Map();
         var tool=Operation(op,o,preset,args);
@@ -293,9 +317,10 @@ internal static partial class Cli {
                 if(op=="preset apply" && q.Count>0 && !q.Peek().StartsWith("--")) preset=q.Dequeue();
             }
             var o=Options(q);
-            int seconds=Number(Take(o,"--timeout",op=="export"?"600":op=="auto"?"300":"60"),5,1800,"--timeout");
+            int seconds=Number(Take(o,"--timeout",op=="export"||op=="import"?"600":op=="auto"?"300":"60"),5,1800,"--timeout");
             using(var lr=new Bridge(seconds)) {
                 if(op=="review")return Review(o,lr);
+                if(op=="import")return Import(o,lr);
                 if(new[]{"status","selected","search","preset list"}.Contains(op)) {
                     Console.WriteLine(Json.Encode(Read(op,o,lr))); return 0;
                 }

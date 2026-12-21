@@ -11,13 +11,14 @@ Sony Imaging Edge Edit
  adobe iedt preset ARW OUT.xml [--set key=value]... [--apply]
  adobe iedt export ARW|JPEG OUT.jpg|OUT.tif [--preset FILE] [--set key=value]... [--apply]
  adobe iedt batch SRC OUT [--input jpeg] --format jpg|tif|xml [--preset FILE] [--set key=value]... [--resume] [--apply]
- adobe iedt apply PLAN.json   run a plan from export|preset|batch ... --plan PLAN.json after a person ran iedt approve PLAN.json
+ adobe iedt apply PLAN.json [--apply]   preview, or with --apply run a plan from export|preset|batch ... --plan PLAN.json once it is approved
+ adobe iedt rollback PLAN.json [--apply]   preview, or with --apply move the files the plan created to the Recycle Bin
  Non-interactive --apply on export, preset and batch needs an approved plan (IEDT_DIRECT_APPLY=1 overrides).
  read opens Edit on a temporary copy. Export and batch return outputs for Flow steps.
  JPEG to JPG: radius, center, periphery, curve-y/r/g/b, rotate, tilt (tenths), crop-width and crop-height. ARW export/batch jpg|tif also accept rotate, tilt and crop (not XML). JPEG read also accepts display-highlights/shadows/gamut.
  RAW settings: look, exposure, wb, dro, contrast, whites, blacks, highlights, shadows, fade, hue, saturation, tint, sharpness, clarity, fineness, radius, center, periphery, distortion, ca, nr, nr-gain, nr-edge, nr-chroma, curve-y/r/g/b. See IEDT README for ranges.";
  static object Iedt(string app,string[] av){
-  Need(av.Length>0&&new[]{"status","read","inspect","export","preset","batch","apply"}.Contains(av[0])&&!av.Contains("--flow"),IedtHelp);
+  Need(av.Length>0&&new[]{"status","read","inspect","export","preset","batch","apply","rollback"}.Contains(av[0])&&!av.Contains("--flow"),IedtHelp);
   string exe=Environment.GetEnvironmentVariable("IEDT_EXE")??Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,@"..\IEDT\iedt.exe"));
   Need(File.Exists(exe),"Set IEDT_EXE to iedt.exe");
   var info=new ProcessStartInfo(exe,String.Join(" ",av.Select(Quote))){
