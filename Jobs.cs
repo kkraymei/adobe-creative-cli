@@ -175,8 +175,22 @@ partial class Adobe {
     // （实测 HEVC「Match Source - High Bitrate」）：jobId 照常返回，ME 队列却是空的，me wait 只能空等到超时。
     // 交出后确认 ME 真的接手：成片文件出现，或 ME 报告队列正在编码，即确认；
     // ME 扩展在线却连续 20 秒空闲、文件也没出现，判为没收到任务。ME 扩展始终不在线时，以文件为准等 120 秒。
-    const int EncodeConfirmMs=120000,EncodeIdleMs=20000;
-    static void PrEncodeConfirm(Map result,string target){
+    // 提交前 ME 已在编码别的任务时，“队列在跑”证明不了本任务已入队：返回 started:false、confirm:me-busy，由 me wait 定论。
+    // 提交前 ME 不在线（冷启动）时，载入工程可能较慢，空闲时限放宽到 60 秒。
+    const int EncodeConfirmMs=120000,EncodeIdleMs=20000,EncodeColdIdleMs=60000;
+    static bool MeReady(){return true.Equals(CcState(FlowReadyFindApp("me"))["ready"]);}
+    // null：ME 正忙于别的请求或暂时没回，不下结论。
+    static bool? MeRunning(out string state){
+        state=null;
+        try{
+            var st=CallOnce(false,"status","","",0,"","","me",null,5);
+            state=Field(st,"state");
+            if(st.ContainsKey("running")&&st["running"] is bool)return (bool)st["running"];
+        }catch(Exception){}
+        return null;
+    }
+    static void PrEncodeConfirm(Map result,string target,bool wasReady,bool wasBusy){
+        int idleMs=wasReady?EncodeIdleMs:EncodeColdIdleMs;
         var clock=Stopwatch.StartNew();
         long idleSince=-1;string state=null;
         string job=Field(result,"jobId");
@@ -188,22 +202,20 @@ partial class Adobe {
                 return;
             }
             long now=clock.ElapsedMilliseconds;
-            if(true.Equals(CcState(FlowReadyFindApp("me"))["ready"])){
-                bool? running=null;
-                try{
-                    var st=CallOnce(false,"status","","",0,"","","me",null,5);
-                    state=Field(st,"state");
-                    if(st.ContainsKey("running")&&st["running"] is bool)running=(bool)st["running"];
-                }catch(Exception){}   // ME 正忙于别的请求或暂时没回：这一轮不下结论。
+            if(MeReady()){
+                string seen;bool? running=MeRunning(out seen);
+                if(seen!=null)state=seen;
+                if(!running.HasValue)idleSince=-1;
                 if(running==true){
-                    result["started"]=true;result["confirm"]="me-running";
+                    result["started"]=!wasBusy;result["confirm"]=wasBusy?"me-busy":"me-running";
+                    if(wasBusy)result["note"]="提交前 Media Encoder 已在编码其他任务，无法确认本任务已入队；用 adobe me wait 核验成片，超时未出现则检查预设。";
                     result["confirmSeconds"]=Math.Round(clock.Elapsed.TotalSeconds,1);
                     return;
                 }
                 if(running==false){
                     if(idleSince<0)idleSince=now;
-                    else if(now-idleSince>=EncodeIdleMs)
-                        throw RetryMark(new InvalidOperationException(hint+"（ME 已空闲 "+(EncodeIdleMs/1000)+" 秒，状态 "+state+"）"),false,true,"encode-not-started");
+                    else if(now-idleSince>=idleMs)
+                        throw RetryMark(new InvalidOperationException(hint+"（ME 已空闲 "+(idleMs/1000)+" 秒，状态 "+state+"）"),false,true,"encode-not-started");
                 }
             }else idleSince=-1;
             if(now>=EncodeConfirmMs)

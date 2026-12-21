@@ -349,8 +349,10 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
             if(op!="create"&&op!="activate"&&op!="save"&&op!="import-ae")Need(seq!="","请激活序列。");
         }
         if(!read&&!apply)return new {preview=true,operation=key,args=x,target=st};
+        bool meReady=key=="pr.encode"&&MeReady();string meState;
+        bool meBusy=meReady&&MeRunning(out meState)==true;
         var done=Call(ps,op,"",doc,0,project,seq,app,x);
-        if(key=="pr.encode")PrEncodeConfirm(done,Field(done,"pending")!=""?Field(done,"pending"):x[0]);
+        if(key=="pr.encode")PrEncodeConfirm(done,Field(done,"pending")!=""?Field(done,"pending"):x[0],meReady,meBusy);
         return done;
     }
     static readonly string[] PsImages={".psd",".psb",".tif",".tiff",".jpg",".jpeg",".png",".webp",".bmp"};
