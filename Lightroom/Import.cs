@@ -61,6 +61,43 @@ internal static partial class Plans {
         return dirs[0];
     }
 
+    // Regular and smart collections as list_collections names them ("Set / Name" for nested ones).
+    static List<Map> ListCollections(Bridge lr,string catalog){
+        var all=new List<Map>();
+        for(int offset=0;;offset+=100){
+            var r=lr.Call("list_collections",new Map{{"limit",100},{"offset",offset}},catalog);
+            var rows=Json.Get(r,"collections") as IList;
+            if(rows!=null)all.AddRange(rows.OfType<Map>());
+            if(!true.Equals(Json.Get(r,"has_more"))||rows==null||rows.Count==0)return all;
+        }
+    }
+
+    // How the plugin's import resolves collection_name: an exact listed path first, else an exact bare name of a
+    // nested collection. Returns the matches, so the caller can tell missing, ambiguous and smart apart.
+    static List<Map> MatchCollection(List<Map> all,string name){
+        var byPath=all.Where(c=>(Json.Get(c,"name") as string)==name).ToList();
+        if(byPath.Count>0)return byPath;
+        return all.Where(c=>{var n=Json.Get(c,"name") as string;int i=n==null?-1:n.LastIndexOf(" / ",StringComparison.Ordinal);
+            return i>=0&&n.Substring(i+3)==name;}).ToList();
+    }
+
+    // true when the plan must create the collection; false when it already exists and can take photos.
+    static bool CheckCollection(Bridge lr,string catalog,string name){
+        Check(name.Trim().Length>0&&name==name.Trim(),"收藏夹名称不能为空，首尾也不能有空格。");
+        var all=ListCollections(lr,catalog);
+        var hits=MatchCollection(all,name);
+        Check(hits.Count<=1,"有 "+hits.Count+" 个收藏夹叫 "+name+"，请用 list_collections 中的完整路径。");
+        if(hits.Count==1){
+            Check(!true.Equals(Json.Get(hits[0],"isSmartCollection")),"智能收藏夹不能手动加入照片: "+name);
+            return false;
+        }
+        // Only a top-level collection is created; a nested path would also create sets that rollback must not guess about.
+        Check(name.IndexOf(" / ",StringComparison.Ordinal)<0,"收藏夹 "+name+" 不存在。计划只会新建顶层收藏夹，嵌套路径请先在 Lightroom 中建好。");
+        var clash=all.Select(c=>Json.Get(c,"name") as string).FirstOrDefault(n=>n!=null&&n.IndexOf(" / ",StringComparison.Ordinal)<0&&
+            String.Equals(n,name,StringComparison.OrdinalIgnoreCase));
+        Check(clash==null,"已有仅大小写不同的收藏夹 "+clash+"，Lightroom 不允许再建，请改用原名。");
+        return true;
+    }
 
     internal static int CreateImport(string file,string source,string collection,Bridge lr){
         source=Path.GetFullPath(source).TrimEnd('\\');
@@ -70,16 +107,22 @@ internal static partial class Plans {
         var catalog=Json.Get(lr.Call("get_catalog_info",new Map()),"path") as string;
         Check(!String.IsNullOrEmpty(catalog),"无法确定当前目录。");
         var parameters=new Map{{"source_path",source}};
-        if(collection!=null)parameters["collection_name"]=collection;
+        bool create=false;
+        if(collection!=null){
+            // import_photos refuses a collection that does not exist yet (seen live), so the plan creates it.
+            create=CheckCollection(lr,catalog,collection);
+            parameters["collection_name"]=collection;
+        }
         var doc=new Map{
             {"kind","lr-plan"},{"version",1},{"created",DateTime.UtcNow.ToString("o")},
             {"expires",DateTime.UtcNow.Add(Approval.Lifetime).ToString("o")},
             {"catalog",catalog},{"op","import"},{"tool","import_photos"},{"parameters",parameters},
             {"items",files.Select(f=>new Map{{"path",f},{"filename",Path.GetFileName(f)},{"sha256",Approval.HashFile(f)}}).ToList()}};
+        if(create)doc["create_collection"]=collection;
         string path=Path.GetFullPath(file);
         string digest=Approval.WritePlan(path,Json.Encode(doc));
         Console.WriteLine(Json.Encode(new {plan=path,sha256=digest,code=digest.Substring(0,Approval.CodeLength),status="pending",
-            op="import",count=files.Count,parameters,next="批准后运行: lr apply \""+path+"\" --apply"}));
+            op="import",count=files.Count,parameters,create_collection=create?collection:null,next="批准后运行: lr apply \""+path+"\" --apply"}));
         return 0;
     }
 
@@ -90,8 +133,9 @@ internal static partial class Plans {
         s.AppendLine("Lightroom 计划  import  共 "+items.Count+" 个文件");
         s.AppendLine("目录      "+plan["catalog"]);
         s.AppendLine("导入      "+p["source_path"]+"（原位导入，不复制、不移动文件）");
-        if(p.ContainsKey("collection_name"))s.AppendLine("收藏夹    "+p["collection_name"]);
-        s.AppendLine("回滚会把本次新导入的照片从目录移除，文件保留在磁盘上。");
+        bool create=plan.ContainsKey("create_collection");
+        if(p.ContainsKey("collection_name"))s.AppendLine("收藏夹    "+p["collection_name"]+(create?"（不存在，执行时新建为顶层收藏夹）":"（已存在）"));
+        s.AppendLine("回滚会把本次新导入的照片从目录移除，文件保留在磁盘上"+(create?"；本计划新建的收藏夹届时若没有计划之外的照片，一并删除。":"。"));
         foreach(var it in items.Take(Shown))s.AppendLine("  "+it["filename"]);
         if(items.Count>Shown)s.AppendLine("  …另 "+(items.Count-Shown)+" 个，完整列表见计划文件");
         return s.ToString().TrimEnd();
@@ -139,6 +183,15 @@ internal static partial class Plans {
             int code=0;
             var ids=new List<string>();
             try{
+                string create=Json.Get(plan,"create_collection") as string;
+                if(create!=null){
+                    // Re-checked now: someone may have made it since the plan. Only a collection this run made is ours to delete.
+                    if(CheckCollection(lr,catalog,create)){
+                        var c=lr.Call("create_collection",new Map{{"name",create}},catalog);
+                        Check(true.Equals(Json.Get(c,"success")),"Lightroom 未能新建收藏夹: "+Json.Encode(c));
+                        receipt["created_collection"]=create;
+                    } else receipt["collection_existed"]=create;
+                }
                 var request=new Map(p);
                 var r=lr.Call("import_photos",request,catalog);
                 receipt["report"]=r;
@@ -169,6 +222,13 @@ internal static partial class Plans {
                     receipt["settle_ms"]=watch.ElapsedMilliseconds;
                     receipt["after"]=imported.ToDictionary(id=>id,id=>(object)state[id].Print);
                 }
+                if(code==0&&p.ContainsKey("collection_name")){
+                    // The photos must now be in the collection; added_to_collection alone would not show which ones.
+                    var inside=CollectionIds(lr,(string)p["collection_name"],catalog);
+                    var outside=ids.Where(id=>!inside.Contains(id)).ToList();
+                    receipt["collection_count"]=inside.Count;
+                    if(outside.Count>0){receipt["status"]="failed";receipt["error"]="这些照片不在收藏夹中: "+String.Join(",",outside.Take(20));code=3;}
+                }
                 receipt["verified"]=code==0;
             }catch(Exception e){
                 receipt["status"]="failed";receipt["error"]=e.Message;receipt["verified"]=false;code=3;
@@ -177,9 +237,20 @@ internal static partial class Plans {
             Approval.WriteReceipt(path,Json.Encode(receipt));
             Console.WriteLine(Json.Encode(new Map{{"success",code==0},{"plan",path},{"status",receipt["status"]},{"count",files.Count},
                 {"imported",((IList)receipt["imported_ids"]).Count},{"already_in_catalog",before.Count},{"error",Json.Get(receipt,"error")},
+                {"collection",Json.Get(p,"collection_name")},{"created_collection",Json.Get(receipt,"created_collection")},{"collection_count",Json.Get(receipt,"collection_count")},
                 {"ids",String.Join(",",ids)},{"rollback","lr rollback \""+path+"\" --apply"}}));
             if(code!=0)Console.Error.WriteLine("导入未完全成功，回执见 "+path+Approval.AppliedSuffix+"。可用 lr rollback 移除已导入的照片。");
             return code;
+        }
+    }
+
+    static HashSet<string> CollectionIds(Bridge lr,string name,string catalog){
+        var ids=new HashSet<string>();
+        for(int offset=0;;offset+=500){
+            var r=lr.Call("get_collection_photos",new Map{{"collection_name",name},{"limit",500},{"offset",offset}},catalog);
+            var rows=Json.Get(r,"photos") as IList;
+            if(rows!=null)foreach(var row in rows.OfType<Map>())ids.Add(Id(Json.Get(row,"id")));
+            if(!true.Equals(Json.Get(r,"has_more"))||rows==null||rows.Count==0)return ids;
         }
     }
 
@@ -212,6 +283,25 @@ internal static partial class Plans {
                 result["verified"]=left.Count==0;
                 result["still_in_catalog"]=left;
                 if(left.Count>0){result["status"]="unverified";code=3;}
+                string made=Json.Get(receipt,"created_collection") as string;
+                if(made!=null&&code==0){
+                    // Delete only the collection this plan created, and only once nothing else is in it. Planned photos that
+                    // were already in the catalog (already_ids) were put there by this import, so they do not keep it.
+                    var known=((IList)(Json.Get(receipt,"already_ids")??new List<object>())).Cast<object>().Select(Id).ToList();
+                    var hits=MatchCollection(ListCollections(lr,catalog),made);
+                    if(hits.Count==0)result["collection"]="already-gone";
+                    else{
+                        var rest=CollectionIds(lr,made,catalog).Where(id=>!known.Contains(id)).ToList();
+                        if(rest.Count>0){result["collection"]="kept";result["collection_photos"]=rest.Count;}
+                        else{
+                            var d=lr.Call("delete_collection",new Map{{"collection_name",made}},catalog);
+                            if(!true.Equals(Json.Get(d,"success")))throw new IOException("收藏夹未删除: "+Json.Encode(d));
+                            bool gone=MatchCollection(ListCollections(lr,catalog),made).Count==0;
+                            result["collection"]=gone?"deleted":"not-deleted";
+                            if(!gone){result["status"]="unverified";result["verified"]=false;code=3;}
+                        }
+                    }
+                }
             }catch(Exception e){result["status"]="failed";result["error"]=e.Message;code=3;}
             result["finished"]=DateTime.UtcNow.ToString("o");
             Approval.WriteRollback(path,Json.Encode(result));
