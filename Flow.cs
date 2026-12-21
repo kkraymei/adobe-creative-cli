@@ -356,6 +356,9 @@ partial class Adobe {
             UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,
             StandardOutputEncoding=new UTF8Encoding(false),StandardErrorEncoding=new UTF8Encoding(false)};
         psi.EnvironmentVariables["ADOBE_FLOW_CHILD"]="1";
+        // lr 与 iedt 只对交互调用方放行直接 --apply。Flow 子进程的 stdin 是管道；
+        // 由人在终端启动的 Flow 把这一点传给子进程，AI 或脚本启动的 Flow 仍须走已批准的计划。
+        if(!Console.IsInputRedirected){psi.EnvironmentVariables["LR_DIRECT_APPLY"]="1";psi.EnvironmentVariables["IEDT_DIRECT_APPLY"]="1";}
         using(var p=new Process{StartInfo=psi})
         using(var outEnd=new System.Threading.ManualResetEvent(false))
         using(var errEnd=new System.Threading.ManualResetEvent(false)){

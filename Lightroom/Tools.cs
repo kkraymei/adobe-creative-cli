@@ -100,6 +100,8 @@ internal static class Tools {
             write|=!ReadOnly(name,args);
         }
         if(write&&!apply){Console.WriteLine(Json.Encode(new {preview=true,steps}));return 0;}
+        // Raw tool writes cannot be planned (no generic before/after state); only people or trusted scripts run them.
+        Require(!write||Approval.DirectAllowed(Plans.DirectApplyVariable),"call/workflow 写入只能由你本人在终端执行，或可信脚本设 "+Plans.DirectApplyVariable+"=1。批量调参请用 develop/auto/preset apply/rate 加 --plan。");
         var results=new List<Map>();
         using(var lr=new Bridge(timeout)){
             try{

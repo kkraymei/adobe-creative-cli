@@ -30,6 +30,12 @@ internal static partial class Cli {
 写入默认仅预览。指定 --ids 或 --selected 二选一。执行时追加 --apply
 选区执行必须同时指定 --expect 张数。导出跳过同名文件。
   lr develop --selected --expect 3 --exposure 0.5 --apply
+审批计划（develop、auto、preset apply、rate）：
+  lr develop --ids 12,34 --exposure 0.5 --plan D:\plans\p1.json   记录当前值，写计划
+  lr approve D:\plans\p1.json    你本人在终端核对差异表，输入摘要前 6 位批准
+  lr apply D:\plans\p1.json      漂移检查、建快照、写入、回读校验，仅能执行一次
+  lr rollback D:\plans\p1.json [--force]   按快照或原值恢复
+  非交互调用方（AI、脚本）对这些写入使用 --apply 会被拒绝，需走计划；LR_DIRECT_APPLY=1 可跳过。
 分页查询支持 --limit 和 --offset。连接命令支持 --timeout 秒 (5-1800)。
 结果为 JSON，错误输出到 stderr。lr --version 显示版本。";
     static readonly string[] Sliders = {"Exposure2012","Contrast2012","Highlights2012","Shadows2012",
@@ -186,7 +192,12 @@ internal static partial class Cli {
         int? expected=null;
         if(o.ContainsKey("--expect")) expected=Number(Take(o,"--expect"),1,Int32.MaxValue,"--expect");
         Check(!selected || !apply || expected.HasValue,"执行选区操作前请用 --expect 指定照片数量。");
+        var planFile=Take(o,"--plan");
         End(o);
+        Check(planFile==null || !apply,"--plan 只生成计划，不能与 --apply 同用。");
+        Check(planFile==null || Plans.Plannable.Contains(op),"--plan 适用于 develop、auto、preset apply、rate。");
+        // Catalog edits from agents and scripts go through an approved plan (export only writes new files).
+        if(apply && op!="export" && !Approval.DirectAllowed(Plans.DirectApplyVariable)) throw new ArgumentException(Plans.GateMessage);
         if(selected) Console.Error.WriteLine("提醒：无明确选区时 Lightroom 可能返回整个胶片栏。");
         string path=null;
         if(apply && selected) {
@@ -197,6 +208,7 @@ internal static partial class Cli {
         Check(ids.All(x=>System.Text.RegularExpressions.Regex.IsMatch(x,@"\A[1-9][0-9]*\z"))
             && ids.Distinct().Count()==ids.Count,"照片 ID 必须为不重复的正整数。");
         Check(!expected.HasValue || expected==ids.Count,"照片数量与 --expect 不符。");
+        if(planFile!=null) return Plans.Create(planFile,op,tool,args,ids,lr);
         int size=byId?1:(op=="develop"||op=="auto")?100:1000;
         if (!apply) {
             if(byId){
@@ -261,6 +273,7 @@ internal static partial class Cli {
             if(q.Count==0 || q.Contains("--help") || q.Peek()=="help" || q.Peek()=="-h") {
                 Console.WriteLine(Help); return 0;
             }
+            if(new[]{"approve","apply","rollback"}.Contains(q.Peek()))return Plans.Run(argv);
             if(new[]{"tools","call","workflow"}.Contains(q.Peek()))return Tools.Run(argv); string op=q.Dequeue(), preset=null;
             if(op=="--version") { Console.WriteLine(Version); return 0; }
             if(op=="preset") {
