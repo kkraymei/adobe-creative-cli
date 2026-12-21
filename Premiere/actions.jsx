@@ -264,6 +264,16 @@ if(action==='import'){
             var outFile=dest(x[0]);
             ensure(s.exportAsMediaDirect(outFile.fsName,x[1],0),"Export failed");return json({output:x[0]});
         }
+        if(action==="encode"){
+            // 送进 Media Encoder 队列并开始编码；文件由 ME 异步写出，用 adobe me wait 核验。
+            var encFile=dest(x[0]),enc=app.encoder;
+            ensure(enc&&typeof enc.encodeSequence==="function","Media Encoder API unavailable");
+            enc.launchEncoder();
+            var jobId=enc.encodeSequence(s,encFile.fsName,x[1],enc.ENCODE_ENTIRE,0);
+            ensure(jobId&&String(jobId)!=="0","Media Encoder rejected the sequence");
+            enc.startBatch();
+            return json({queued:true,jobId:String(jobId),sequence:String(s.name),pending:encFile.fsName,preset:x[1]});
+        }
         if(action==="trim"||action==="move"||action==="effects"||action==="opacity"||action==="fade"){
             var track=x[0].toUpperCase(),idx=Number(track.substr(1))-1;
             tr=track.charAt(0)==="V"?s.videoTracks[idx]:s.audioTracks[idx];ensure(tr,"Track not found");

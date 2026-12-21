@@ -21,14 +21,15 @@ adobe ps batch 源文件夹|--files 清单|- 输出文件夹 [--format jpg|png] 
 adobe pr create 序列名 已导入文件... | activate 序列ID | append 已导入文件
 adobe pr effects V1 片段号 | opacity V1 片段号 百分比 | fade V1 片段号 秒
 adobe pr trim V1 片段号 尾部缩短秒数 | move V1 片段号 偏移秒数
-adobe pr export 新文件.mp4 预设.epr | save
+adobe pr export 新文件.mp4 预设.epr | encode 新文件.mp4 预设.epr | save
 adobe ae status | comps | layers 合成ID | comp 名称 宽 高 秒 帧率
 adobe ae media 合成ID 文件 | text 合成ID 文字 | fade 合成ID 层号 秒
 adobe ae frame 合成ID 秒 新文件.png | queue 合成ID 新文件 | jobs | render 新文件 | save-as 新文件.aep
 adobe me status | formats | presets [关键词] | enqueue 源文件 预设.epr 新文件 | start all
+adobe me wait 文件 [--timeout 秒] [--settle 秒]   等 ME 写完文件并核验，不需要任何 Adobe 界面
 adobe br status | selected | scan 文件夹 | open 文件夹
 adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新文件.pdf
-修改默认预览，--apply 执行。写入结果的 outputs 列出实际写出的文件，可用管道交给 --files -。轨道和片段从 1 开始。me start all 将启动整个队列。";
+修改默认预览，--apply 执行。写入结果的 outputs 列出实际写出的文件，可用管道交给 --files -。轨道和片段从 1 开始。me start all 将启动整个队列。pr encode 把当前序列送进 Media Encoder 队列并开始编码，随后用 me wait 等成片。";
     // 每条命令只在这里登记一次：Args 供 Extra 校验参数，Flow 决定 Flow 步骤需要哪些宿主。
     enum CommandFlow{
         Offline,              // 本地查询或由子进程自行判断安装，不等待宿主
@@ -69,11 +70,13 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         add("ae.aerender",Def(null,false,CommandFlow.PreviewOrInstalled,"native"));
         add("me.status",Def("?",true,CommandFlow.Host));add("me.formats",Def("?",true,CommandFlow.Host));add("me.presets",Def("?",true,CommandFlow.Offline));
         add("me.enqueue",Def("pen",true,CommandFlow.Host));add("me.start",Def("s",true,CommandFlow.Host));
+        // 只看文件：等 ME 写完并核验结构，不连接任何宿主。
+        add("me.wait",Def(null,true,CommandFlow.Offline));
 
         // Premiere Pro：Extra 命令检查参数；原生命令由 Execute/PrImport 校验。
         add("pr.create",Def("sp",true,CommandFlow.Host));add("pr.activate",Def("s",true,CommandFlow.Host));add("pr.append",Def("p",true,CommandFlow.Host));
         add("pr.effects",Def("?ti",true,CommandFlow.Host));add("pr.opacity",Def("tio",true,CommandFlow.Host));add("pr.trim",Def("tid",true,CommandFlow.Host));
-        add("pr.move",Def("tim",true,CommandFlow.Host));add("pr.export",Def("ne",true,CommandFlow.Host));add("pr.save",Def("",true,CommandFlow.Host));add("pr.fade",Def("tid",true,CommandFlow.Host));
+        add("pr.move",Def("tim",true,CommandFlow.Host));add("pr.export",Def("ne",true,CommandFlow.Host));add("pr.encode",Def("ne",true,CommandFlow.Host));add("pr.save",Def("",true,CommandFlow.Host));add("pr.fade",Def("tid",true,CommandFlow.Host));
         add("pr.status",Def(null,false,CommandFlow.Host));add("pr.sequences",Def(null,false,CommandFlow.Host));add("pr.bins",Def(null,false,CommandFlow.Host));
         add("pr.timeline",Def(null,false,CommandFlow.Host));add("pr.inspect",Def(null,false,CommandFlow.Offline));add("pr.import",Def(null,false,CommandFlow.Host));add("pr.marker",Def(null,false,CommandFlow.Host));
 
@@ -148,6 +151,8 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         {"id.new","InDesign 未运行时由 COM 启动；已运行时按 host 处理。"},
         {"cc.launch","--apply 启动 Adobe 程序，会抢焦点。"},
         {"ae.aerender","独立 aerender 进程，无窗口。"},
+        {"pr.encode","--apply 时 Media Encoder 未运行会由 Premiere 启动它（launch）；已运行时按 host 处理。"},
+        {"me.wait","只轮询输出文件并做结构核验，不连接 Media Encoder。"},
         {"iedt","Sony Edit 运行在私有桌面，不占用用户桌面和焦点。"},
         {"iedt.apply","执行已由人批准的 IEDT 计划（iedt batch|export|preset ... --plan 生成，iedt approve 批准）。"},
         {"lr.approve","须由人在交互终端核对差异并输入摘要前 6 位；AI 与脚本调用会被拒绝。"},
@@ -165,7 +170,7 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
     static Interaction StaticInteraction(string key,CommandDef def){
         switch(key){
             case "acr.open":case "br.open":case "lr.approve":return Interaction.Human;
-            case "ai.new":case "id.new":return Interaction.Launch;
+            case "ai.new":case "id.new":case "pr.encode":return Interaction.Launch;
             case "ae.aerender":return Interaction.Headless;
         }
         if(key.StartsWith("pdf.",StringComparison.Ordinal)||key.StartsWith("iedt.",StringComparison.Ordinal))return Interaction.Headless;
@@ -199,6 +204,8 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         if(!apply&&PreviewIsOffline(def,args))return Interaction.Headless;
         var level=StaticInteraction(key,def);
         if(dynamic&&(key=="ai.new"||key=="id.new")&&InteractionAppRunning(app))return Interaction.Host;
+        // 预览只读 Premiere 状态；执行时 ME 已运行则不再启动程序。
+        if(key=="pr.encode"&&(!apply||dynamic&&InteractionAppRunning("me")))return Interaction.Host;
         if(dynamic&&key=="br.open"&&InteractionAppRunning("br"))return Interaction.Launch;
         return level;
     }
@@ -231,7 +238,7 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
             int dot=kv.Key.IndexOf('.');
             string app=kv.Key.Substring(0,dot),op=kv.Key.Substring(dot+1);
             var apply=StaticInteraction(kv.Key,kv.Value);
-            var preview=PreviewIsOffline(kv.Value,new string[0])?Interaction.Headless:apply;
+            var preview=PreviewIsOffline(kv.Value,new string[0])?Interaction.Headless:kv.Key=="pr.encode"?Interaction.Host:apply;
             if(only.HasValue&&apply!=only.Value)continue;
             var row=new Map{{"command",app+" "+op},{"interaction",InteractionName(apply)},{"preview",InteractionName(preview)}};
             string note=InteractionNote(kv.Key);
@@ -285,6 +292,7 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
             var p=Directory.GetFiles(Path.Combine(meDir,"MediaIO","systempresets"),"*.epr",SearchOption.AllDirectories);
             return new {presets=p.Where(f=>x.Length==0||Path.GetFileName(f).IndexOf(x[0],StringComparison.OrdinalIgnoreCase)>=0).OrderBy(f=>f).ToArray()};
         }
+        if(key=="me.wait"){Need(!apply,"me wait 只读，不需要 --apply。");return MeWait(x);}
         if(key=="ps.batch")return PsBatch(x,apply);
         string spec=def.Args;bool read=spec.StartsWith("?");
         if(read)spec=spec.Substring(1);

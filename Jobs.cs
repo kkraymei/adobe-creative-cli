@@ -115,6 +115,62 @@ partial class Adobe {
         return RetryFlag(e,RetryDeliveredKey)?StageClaimed:StageSubmitted;
     }
 
+    // ---------- 等待 Media Encoder 成片 ----------
+    // adobe me wait 文件 [--timeout 秒] [--settle 秒]
+    // 只看文件：大小和修改时间连续 settle 秒不变，且结构核验通过，才算写完。
+    // ME 连续 60 秒未运行而文件仍未写完时提前失败，不空等到超时。
+    const string MeWaitUsage="adobe me wait 文件 [--timeout 秒] [--settle 秒]";
+    static object MeWait(string[] x){
+        string file=null;int timeout=3600,settle=5;
+        var seen=new HashSet<string>(StringComparer.Ordinal);
+        for(int i=0;i<x.Length;i++){
+            string a=x[i];
+            if(a=="--timeout"||a=="--settle"){
+                Need(seen.Add(a),a+" 只能指定一次。");
+                int n=0;
+                Need(i+1<x.Length&&Int32.TryParse(x[i+1],NumberStyles.None,CultureInfo.InvariantCulture,out n),a+" 需要正整数秒数。"+MeWaitUsage);
+                if(a=="--timeout"){Need(n>=1&&n<=86400,"--timeout 需要 1 至 86400 秒。");timeout=n;}
+                else{Need(n>=1&&n<=300,"--settle 需要 1 至 300 秒。");settle=n;}
+                i++;continue;
+            }
+            Need(!a.StartsWith("--",StringComparison.Ordinal),"未知选项 "+a+"。"+MeWaitUsage);
+            Need(file==null,MeWaitUsage);
+            Need(!String.IsNullOrWhiteSpace(a)&&a.IndexOf('\0')<0,"参数为空。");
+            file=a;
+        }
+        Need(file!=null,MeWaitUsage);
+        file=Path.GetFullPath(file);
+        Need(Directory.Exists(Path.GetDirectoryName(file)),"输出目录不存在："+Path.GetDirectoryName(file));
+        var clock=Stopwatch.StartNew();
+        long size=-1;DateTime stamp=DateTime.MinValue;long stableSince=-1,meAbsentSince=-1;string lastError=null;
+        while(true){
+            long now=clock.ElapsedMilliseconds;
+            var info=new FileInfo(file);
+            if(info.Exists){
+                if(info.Length==size&&info.LastWriteTimeUtc==stamp){
+                    if(stableSince<0)stableSince=now;
+                    if(now-stableSince>=settle*1000L){
+                        var check=VerifyOutput(file);
+                        if(true.Equals(check["ok"])){
+                            var map=new Map{{"output",file},{"bytes",info.Length},{"seconds",Math.Round(clock.Elapsed.TotalSeconds,1)},{"outputs",new List<object>{file}}};
+                            AddCompletion(map);
+                            return map;
+                        }
+                        lastError=Field(check,"error");
+                        stableSince=now;   // 结构还不完整：可能 ME 还要补写文件尾，继续等。
+                    }
+                }else{size=info.Length;stamp=info.LastWriteTimeUtc;stableSince=-1;}
+            }
+            bool meRunning=Process.GetProcessesByName("Adobe Media Encoder").Length>0;
+            if(meRunning)meAbsentSince=-1;else if(meAbsentSince<0)meAbsentSince=now;
+            if(meAbsentSince>=0&&now-meAbsentSince>=60000)
+                throw new InvalidOperationException("Media Encoder 已连续 60 秒未运行，成片仍未写完："+file+(lastError!=null?"（"+lastError+"）":""));
+            if(now>=timeout*1000L)
+                throw new TimeoutException("等待成片超时（"+timeout+" 秒）："+file+(info.Exists?"，当前 "+info.Length+" 字节":"，文件尚未出现")+(lastError!=null?"；"+lastError:""));
+            Thread.Sleep(500);
+        }
+    }
+
     // ---------- 异步任务 ----------
     static readonly HashSet<string> AsyncCommands=new HashSet<string>(StringComparer.Ordinal){
         "ae.aerender","ae.render","pr.export","ps.batch","ps.export","iedt.batch","iedt.export"};

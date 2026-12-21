@@ -322,7 +322,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         long nextDialogCheck=0;
         try{
             var nextBridgeCheck=3000L;
-            while(clock.Elapsed.TotalSeconds<(action=="batch"?3600:action=="render"||action=="export"?1800:action=="action"?600:(action=="import"?600:(action=="open"||action=="subject"||action=="save-as"||action=="psd")?120:claimSeconds+2))){
+            while(clock.Elapsed.TotalSeconds<(action=="batch"?3600:action=="render"||action=="export"?1800:action=="action"?600:(action=="import"?600:(action=="open"||action=="subject"||action=="save-as"||action=="psd"||action=="encode")?120:claimSeconds+2))){
                 if(ps&&action=="export"&&!String.IsNullOrEmpty(value)&&clock.ElapsedMilliseconds>=nextDialogCheck){
                     nextDialogCheck=clock.ElapsedMilliseconds+150;
                     TryDismissPsExportError(value);
