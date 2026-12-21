@@ -19,6 +19,8 @@ partial class Adobe {
     internal const string Version="2.3.3";
     const string Help="Adobe CLI "+Version+@" · Windows
   adobe doctor                        检查应用与命令路径
+  adobe commands [--level 等级]       列出命令交互分级 headless|host|launch|human
+                                      设 ADOBE_MAX_INTERACTION=等级 可拒绝超出上限的命令
   adobe cc list | versions | status | plugins | doctor
   adobe cc ready 应用... [--timeout 毫秒]  等待 CEP 心跳
   adobe cc launch 应用...             默认预览，--apply 启动，应用可能联网
@@ -283,6 +285,10 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         bool flowPs=ps&&Environment.GetEnvironmentVariable("ADOBE_FLOW_CHILD")=="1";
         if(flowPs&&!true.Equals(CcState(FlowReadyFindApp("ps"))["ready"]))
             throw RetryMark(new TimeoutException("Flow 中 Photoshop CEP 心跳已失效，已阻止 JSX 自动启动。"),true,false,"heartbeat-unavailable");
+        // 交互上限低于 launch 时，CEP 未就绪也不以 JSX 启动 Photoshop（会抢焦点）。
+        var maxLevel=ps&&!flowPs?MaxInteraction():null;
+        if(maxLevel.HasValue&&maxLevel.Value<Interaction.Launch&&!PsBridgeReady())
+            throw RetryMark(new TimeoutException("Photoshop CEP 心跳不可用；"+MaxInteractionVar+"="+InteractionName(maxLevel.Value)+" 禁止以 JSX 自动启动 Photoshop。"),true,false,"heartbeat-unavailable");
         bool script=ps&&!flowPs&&!PsBridgeReady();
         // 请求、响应与运行标记都带应用前缀，不同宿主的在途请求互不阻塞。
         string stem=Path.Combine(Root,module+"-"+id),output=stem+".json",pending=stem+".in",withdrawn=script?null:stem+".withdrawn",input=script?stem+".jsx":Path.Combine(Root,module+"-request.json");
@@ -478,7 +484,8 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
             if(argv.Length==0||argv[0]=="--help"||argv[0]=="help"||argv[0]=="-h"){Console.WriteLine(AllHelp);return 0;}
             string app=argv[0];
             if(app=="--version"){Console.WriteLine(Version);return 0;}
-            if(app=="lr")return Lightroom(argv.Skip(1).ToArray());
+            if(app=="commands"){Console.WriteLine(Json.Encode(CommandsListing(argv.Skip(1).ToArray())));return 0;}
+            if(app=="lr"){GuardInteraction("lr",argv.Skip(1).ToArray());return Lightroom(argv.Skip(1).ToArray());}
             if(app=="cc"){
                 if(argv.Length==1||argv[1]=="--help"){Console.WriteLine(AllHelp);return 0;}
                 var cc=Cc(argv.Skip(1).ToArray());
@@ -550,6 +557,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
                 forward.Add(raw);
             }
             if(forward.Count==0||forward[0]=="--help"){Console.WriteLine(AllHelp);return 0;}
+            GuardInteraction(app,forward);
             Directory.CreateDirectory(Root);
             // aerender 用独立引擎，不经过 AE 的 CEP 通道；单独加锁，长时间渲染不阻塞 ae status 等查询。
             string lockName=app=="ae"&&forward[0]=="aerender"?"aerender":app;
@@ -572,6 +580,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
             if(e.Data!=null&&e.Data.Contains(RetryStagingKey))error["staging"]=e.Data[RetryStagingKey];
             if(e.Data!=null&&e.Data.Contains(AeRenderLogKey))error["log"]=e.Data[AeRenderLogKey];
             if(e.Data!=null&&e.Data.Contains(RetryDialogsKey))error["dialogsDismissed"]=e.Data[RetryDialogsKey];
+            if(e.Data!=null&&e.Data.Contains(InteractionKey)){error["interaction"]=e.Data[InteractionKey];error["maxInteraction"]=e.Data[MaxInteractionKey];}
             Console.Error.WriteLine(Json.Encode(error));return e is ArgumentException?2:1;
         }
     }

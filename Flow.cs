@@ -20,7 +20,7 @@ partial class Adobe {
     static readonly Regex FlowRef=new Regex(@"\$\{([A-Za-z_][A-Za-z0-9_-]*)((?:\.[A-Za-z_][A-Za-z0-9_-]*)+)\}");
     static readonly Regex FlowId=new Regex(@"^[A-Za-z_][A-Za-z0-9_-]{0,39}$");
 
-    sealed class FlowStep{public string Id;public List<string> Run;public bool AllowPartial;}
+    sealed class FlowStep{public string Id;public List<string> Run;public bool AllowPartial,AllowHuman;}
     sealed class FlowRun{public int Exit;public Map Result;}
 
     static int Flow(string[] argv){
@@ -80,6 +80,7 @@ partial class Adobe {
         foreach(var kv in sets){Need(vars.ContainsKey(kv.Key),"计划的 vars 里没有 "+kv.Key+"，--set 只能覆盖已声明的变量。");vars[kv.Key]=kv.Value;}
 
         var steps=ParseSteps(plan,vars);
+        if(!check)FlowGuardInteraction(steps,apply);
         if(check){
             var checks=new List<Map>();
             foreach(var step in steps){
@@ -87,6 +88,7 @@ partial class Adobe {
                 Need(!args.Contains("--apply"),"步骤参数展开后不能包含 --apply。");
                 var dep=FlowDependency(args,0,true,true);
                 dep["id"]=step.Id;
+                dep["interaction"]=InteractionName(FlowStepInteraction(step.Run,true,true));
                 checks.Add(dep);
             }
             bool ready=checks.All(d=>true.Equals(d["ready"]));
@@ -162,7 +164,7 @@ partial class Adobe {
                 }
                 if(write&&!apply){deferred.Add(step.Id);results[step.Id]=Planned(r.Result);}
                 else results[step.Id]=r.Result;
-                report.Add(new Map{{"id",step.Id},{"status",status},{"exit",r.Exit},{"run",display},{"dependency",dependency},{"result",r.Result}});
+                report.Add(new Map{{"id",step.Id},{"status",status},{"exit",r.Exit},{"run",display},{"interaction",InteractionName(FlowStepInteraction(step.Run,apply,true))},{"dependency",dependency},{"result",r.Result}});
                 if(status=="failed"){failed=step.Id;exit=r.Exit==0?1:r.Exit;break;}
                 if(status=="partial")exit=3;
                 if(apply){done[step.Id]=new Map{{"exit",r.Exit},{"result",r.Result}};SaveFlowState(statePath,state);}
@@ -234,9 +236,33 @@ partial class Adobe {
             }
             var partial=Json.Get(m,"allowPartial");
             Need(partial==null||partial is bool,"步骤 "+id+" 的 allowPartial 必须是 true 或 false。");
-            steps.Add(new FlowStep{Id=id,Run=args,AllowPartial=true.Equals(partial)});
+            var human=Json.Get(m,"allowHuman");
+            Need(human==null||human is bool,"步骤 "+id+" 的 allowHuman 必须是 true 或 false。");
+            // 需要人处理对话框的命令默认不进入无人值守的计划。
+            Need(true.Equals(human)||FlowStepInteraction(args,true,false)<Interaction.Human,
+                "步骤 "+id+" 的命令可能出现需要人处理的对话框（human）。确认有人值守时在该步写 \"allowHuman\": true。");
+            steps.Add(new FlowStep{Id=id,Run=args,AllowPartial=true.Equals(partial),AllowHuman=true.Equals(human)});
         }
         return steps;
+    }
+
+    static Interaction FlowStepInteraction(List<string> run,bool apply,bool dynamic){
+        var rest=new List<string>();
+        for(int i=1;i<run.Count;i++){
+            if(run[i]=="--backend"){i++;continue;}
+            if(run[i].StartsWith("--backend=",StringComparison.Ordinal))continue;
+            rest.Add(run[i]);
+        }
+        return CommandInteraction(run[0],rest,apply,dynamic);
+    }
+    // 执行前一次性核对交互上限，避免前面的步骤已写入、后面的步骤才被拒绝。
+    static void FlowGuardInteraction(List<FlowStep> steps,bool apply){
+        var max=MaxInteraction();
+        if(!max.HasValue)return;
+        var over=steps.Select(s=>new{s.Id,Level=FlowStepInteraction(s.Run,apply,true)}).Where(x=>x.Level>max.Value).ToList();
+        if(over.Count==0)return;
+        var worst=over.Max(x=>x.Level);
+        throw InteractionError("计划步骤 "+String.Join("、",over.Select(x=>x.Id+"（"+InteractionName(x.Level)+"）")),worst,max.Value);
     }
 
     // 解析 ${步骤.字段}。整段引用到数组时展开为多个参数；紧跟 --files 时写成临时清单文件。

@@ -120,6 +120,131 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
     }
     static readonly Dictionary<string,CommandDef> CommandMap=BuildCommandMap();
     static bool IsExtraCommand(string key){CommandDef def;return CommandMap.TryGetValue(key,out def)&&def.Extra;}
+
+    // 交互分级：告诉 AI 代理一条命令会不会占用桌面。等级从低到高：
+    // headless 不需要任何 Adobe 界面；host 需要宿主已打开，只走脚本接口，不移动鼠标；
+    // launch 会启动程序或把窗口带到前台（抢焦点）；human 可能出现必须由人处理的原生对话框。
+    // 设置环境变量 ADOBE_MAX_INTERACTION 后，超过上限的命令在执行前以退出码 2 拒绝。
+    enum Interaction{Headless=0,Host=1,Launch=2,Human=3}
+    const string MaxInteractionVar="ADOBE_MAX_INTERACTION",InteractionKey="AdobeCli.Interaction",MaxInteractionKey="AdobeCli.MaxInteraction";
+    static readonly string[] InteractionNames={"headless","host","launch","human"};
+    static string InteractionName(Interaction level){return InteractionNames[(int)level];}
+    static Interaction ParseInteraction(string text,string source){
+        int i=Array.IndexOf(InteractionNames,(text??"").Trim().ToLowerInvariant());
+        Need(i>=0,source+" 只能是 headless、host、launch 或 human。");
+        return (Interaction)i;
+    }
+    static Interaction? MaxInteraction(){
+        string v=Environment.GetEnvironmentVariable(MaxInteractionVar);
+        if(String.IsNullOrWhiteSpace(v))return null;
+        return ParseInteraction(v,MaxInteractionVar);
+    }
+    static readonly Dictionary<string,string> InteractionNotes=new Dictionary<string,string>(StringComparer.Ordinal){
+        {"acr.open","通过 Photoshop 打开原片，Camera Raw 可能弹出显影对话框，需要人确认。"},
+        {"br.open","Bridge 未运行时会启动它，可能出现「是否载入启动脚本」提示；已运行时会把 Bridge 窗口带到前台。"},
+        {"ai.new","Illustrator 未运行时由 COM 启动；已运行时按 host 处理。"},
+        {"id.new","InDesign 未运行时由 COM 启动；已运行时按 host 处理。"},
+        {"cc.launch","--apply 启动 Adobe 程序，会抢焦点。"},
+        {"ae.aerender","独立 aerender 进程，无窗口。"},
+        {"iedt","Sony Edit 运行在私有桌面，不占用用户桌面和焦点。"},
+        {"pdf","通过 Acrobat IAC 在后台处理，不打开文档窗口；焦点行为尚未逐项实测。"},
+        {"ps","Photoshop CEP 未就绪时，普通 ps 命令会以 JSX 方式启动 Photoshop（launch）；ADOBE_MAX_INTERACTION 低于 launch 或在 Flow 中时禁止这种启动。"}
+    };
+    static string InteractionNote(string key){
+        string note;
+        if(InteractionNotes.TryGetValue(key,out note))return note;
+        int dot=key.IndexOf('.');
+        return dot>0&&InteractionNotes.TryGetValue(key.Substring(0,dot),out note)?note:null;
+    }
+    // 最坏情况等级，不看宿主是否运行；Flow 解析计划时使用。
+    static Interaction StaticInteraction(string key,CommandDef def){
+        switch(key){
+            case "acr.open":case "br.open":return Interaction.Human;
+            case "ai.new":case "id.new":return Interaction.Launch;
+            case "ae.aerender":return Interaction.Headless;
+        }
+        if(key.StartsWith("pdf.",StringComparison.Ordinal)||key.StartsWith("iedt.",StringComparison.Ordinal))return Interaction.Headless;
+        if(key.StartsWith("ai.",StringComparison.Ordinal)||key.StartsWith("id.",StringComparison.Ordinal))return Interaction.Host;
+        if(def!=null&&(def.Flow==CommandFlow.Offline||def.Flow==CommandFlow.OfflinePreviewAware||def.Flow==CommandFlow.IedtTool))return Interaction.Headless;
+        return Interaction.Host;
+    }
+    // 不带 --apply 时在本地完成的预览，不接触宿主。
+    static bool PreviewIsOffline(CommandDef def,IList<string> args){
+        switch(def.Flow){
+            case CommandFlow.PreviewOrHost:case CommandFlow.PreviewOrInstalled:case CommandFlow.AcrOpen:return true;
+            case CommandFlow.LrSelected:return !args.Contains("--selected");
+            case CommandFlow.PsBatch:return !args.Contains("--action");
+        }
+        return false;
+    }
+    static bool InteractionAppRunning(string id){
+        try{
+            var app=CcApps().FirstOrDefault(a=>a.Id==id);
+            return app!=null&&CcRunning(app);
+        }catch(Exception){return false;}
+    }
+    // args 为应用名之后的参数，args[0] 是操作名。dynamic=true 时按宿主当前是否运行细化等级。
+    static Interaction CommandInteraction(string app,IList<string> args,bool apply,bool dynamic){
+        if(args.Count==0)return Interaction.Headless;
+        string op=args[0]??"";
+        if(op.StartsWith("-",StringComparison.Ordinal)&&op!="--version"||op=="help")return Interaction.Headless;
+        string key=app+"."+op;
+        CommandDef def;
+        if(!CommandMap.TryGetValue(key,out def))return Interaction.Host;
+        if(!apply&&PreviewIsOffline(def,args))return Interaction.Headless;
+        var level=StaticInteraction(key,def);
+        if(dynamic&&(key=="ai.new"||key=="id.new")&&InteractionAppRunning(app))return Interaction.Host;
+        if(dynamic&&key=="br.open"&&InteractionAppRunning("br"))return Interaction.Launch;
+        return level;
+    }
+    static ArgumentException InteractionError(string what,Interaction level,Interaction max){
+        var e=new ArgumentException(what+" 的交互等级为 "+InteractionName(level)+"，超过 "+MaxInteractionVar+"="+InteractionName(max)+"。"+
+            (level>=Interaction.Launch?"该操作会启动程序、抢焦点或需要人处理对话框。":"该操作需要宿主已打开。"));
+        e.Data[InteractionKey]=InteractionName(level);
+        e.Data[MaxInteractionKey]=InteractionName(max);
+        return e;
+    }
+    static void RequireInteraction(string what,Interaction level){
+        var max=MaxInteraction();
+        if(max.HasValue&&level>max.Value)throw InteractionError(what,level,max.Value);
+    }
+    // 在分派前调用：超过上限的命令不会接触宿主或文件。
+    static void GuardInteraction(string app,IList<string> args){
+        var max=MaxInteraction();
+        if(!max.HasValue||args.Count==0)return;
+        var level=CommandInteraction(app,args,args.Contains("--apply"),true);
+        if(level>max.Value)throw InteractionError("adobe "+app+" "+args[0],level,max.Value);
+    }
+    static object CommandsListing(string[] argv){
+        Interaction? only=null;
+        for(int i=0;i<argv.Length;i++){
+            if(argv[i]=="--level"&&i+1<argv.Length&&!only.HasValue)only=ParseInteraction(argv[++i],"--level");
+            else Need(false,"adobe commands [--level headless|host|launch|human]");
+        }
+        var rows=new List<Map>();
+        foreach(var kv in CommandMap.OrderBy(k=>k.Key,StringComparer.Ordinal)){
+            int dot=kv.Key.IndexOf('.');
+            string app=kv.Key.Substring(0,dot),op=kv.Key.Substring(dot+1);
+            var apply=StaticInteraction(kv.Key,kv.Value);
+            var preview=PreviewIsOffline(kv.Value,new string[0])?Interaction.Headless:apply;
+            if(only.HasValue&&apply!=only.Value)continue;
+            var row=new Map{{"command",app+" "+op},{"interaction",InteractionName(apply)},{"preview",InteractionName(preview)}};
+            string note=InteractionNote(kv.Key);
+            if(note!=null)row["note"]=note;
+            rows.Add(row);
+        }
+        if(!only.HasValue||only.Value==Interaction.Launch)
+            rows.Add(new Map{{"command","cc launch"},{"interaction","launch"},{"preview","headless"},{"note",InteractionNote("cc.launch")}});
+        var max=MaxInteraction();
+        return new Map{
+            {"maxInteraction",max.HasValue?(object)InteractionName(max.Value):null},
+            {"levels",new Map{
+                {"headless","不需要任何 Adobe 界面"},
+                {"host","宿主须已打开；只走脚本接口，不移动鼠标"},
+                {"launch","会启动程序或把窗口带到前台"},
+                {"human","可能出现必须由人处理的原生对话框"}}},
+            {"count",rows.Count},{"commands",rows}};
+    }
     static void ValidateArg(char key,ref string value){
         Need(!String.IsNullOrWhiteSpace(value)&&value.IndexOf('\0')<0,"参数为空。");
         if(key=='s')return;

@@ -119,7 +119,13 @@ new、text、export 默认为预览，只校验参数并返回 preview=true；�
         "}\n";
 
     static Map DesignRun(DesignConnection connection,string body){
-        string script=DesignJsPrelude+"\n(function(){try{return (function(){\n"+body+"\n})();}catch(e){return j({error:String(e&&e.message?e.message:e)});}})();";
+        // 请求期间不让 Illustrator / InDesign 弹出警告或对话框，结束后恢复用户原设置。
+        bool ai=connection.App=="ai";
+        string level=ai?"app.userInteractionLevel":"app.scriptPreferences.userInteractionLevel";
+        string quiet=ai?"UserInteractionLevel.DONTDISPLAYALERTS":"UserInteractionLevels.NEVER_INTERACT";
+        string script=DesignJsPrelude+"\n(function(){var __adobecliUi;try{__adobecliUi="+level+";"+level+"="+quiet+";}catch(e0){__adobecliUi=undefined;}"+
+            "try{return (function(){\n"+body+"\n})();}catch(e){return j({error:String(e&&e.message?e.message:e)});}"+
+            "finally{if(__adobecliUi!==undefined)try{"+level+"=__adobecliUi;}catch(e1){}}})();";
         object raw;
         try{
             if(connection.App=="ai"){

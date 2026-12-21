@@ -189,8 +189,11 @@
         }
         throw Error('Unknown command');
     }
-    var msg;
+    // 整个请求期间关闭 Photoshop 的对话框，打开、存储等遇到提示时取默认值或直接报错，不等人点击。结束后恢复用户原设置。
+    var msg,dialogModes=null;
+    try{dialogModes=app.displayDialogs;app.displayDialogs=DialogModes.NO;}catch(e){dialogModes=null;}
     try{msg=json(run());}catch(e){msg=json({error:String(e)});}
+    finally{if(dialogModes!==null)try{app.displayDialogs=dialogModes;}catch(e){}}
     var f=File(output);f.encoding="UTF8";f.open("w");f.write(msg);f.close();
 })(/*REQUEST*/,/*OUTPUT*/);
 

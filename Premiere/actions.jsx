@@ -12,6 +12,9 @@ function host(module,req) {
         for(i in x)if(x.hasOwnProperty(i))a.push(str(i)+':'+json(x[i]));
         return '{'+a.join(',')+'}';
     }
+    // AE 在整个请求期间抑制警告框，脚本错误照常抛出并以 JSON 返回。
+    var aeQuiet=false;
+    if(module==="ae")try{if(typeof app.beginSuppressDialogs==="function"){app.beginSuppressDialogs();aeQuiet=true;}}catch(e){aeQuiet=false;}
     try{
                 function ensure(ok,why){if(!ok)throw Error(why);}
         function dest(v){ensure(v&&!File(v).exists,"Output already exists");return File(v);}
@@ -317,6 +320,7 @@ if(action==='marker'){
         }
         throw Error('Unsupported command');
     }catch(e){return json({error:String(e)});}
+    finally{if(aeQuiet)try{app.endSuppressDialogs(false);}catch(e){}}
 }
 
 

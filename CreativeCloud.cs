@@ -256,6 +256,7 @@ partial class Adobe {
         }
 
         if(op=="launch"){
+            if(apply)RequireInteraction("adobe cc launch",Interaction.Launch);
             CcApp[] known=CcApps();
             var wanted=new List<CcApp>();
             Need(rest.Count>0,"launch 需要指定应用。");
