@@ -115,6 +115,34 @@ partial class Adobe {
         return RetryFlag(e,RetryDeliveredKey)?StageClaimed:StageSubmitted;
     }
 
+    // ---------- Media Encoder 的成片扩展名 ----------
+    // ME 不管目标文件名，一律写成预设格式自己的扩展名（实测 .mp4 配 QuickTime 预设写出 .mov），
+    // 此时 pending/output 指向的文件永远不会出现，me wait 只能空等。所以提交前按预设的 ExporterFileType（四字符码）核对。
+    // 只列扩展名确定的格式；其余格式和读不出类型的预设不拦。H.264/HEVC 的复用器设为“无”时可能是 .m4v，也放行。
+    // pr export 由 Premiere 直接写到给定文件名，不受影响。
+    static readonly Dictionary<string,string[]> PresetExtensions=new Dictionary<string,string[]>(StringComparer.Ordinal){
+        {"MooV",new[]{".mov"}},{"H264",new[]{".mp4",".m4v"}},{"HEVC",new[]{".mp4",".m4v"}},
+        {"WAVE",new[]{".wav"}},{"MP3 ",new[]{".mp3"}},{"AIFF",new[]{".aif"}},{"AVIV",new[]{".avi"}},
+        {"MXF ",new[]{".mxf"}},{"DMXF",new[]{".mxf"}},{"JMXF",new[]{".mxf"}},{"PMXF",new[]{".mxf"}},{"MXFX",new[]{".mxf"}}
+    };
+    static void CheckPresetExtension(string preset,string target){
+        var m=System.Text.RegularExpressions.Regex.Match(File.ReadAllText(preset),@"<ExporterFileType>\s*(\d+)\s*</ExporterFileType>");
+        uint code;string[] allowed;
+        if(!m.Success||!UInt32.TryParse(m.Groups[1].Value,NumberStyles.None,CultureInfo.InvariantCulture,out code))return;
+        string type=new string(new[]{(char)(code>>24),(char)(code>>16&255),(char)(code>>8&255),(char)(code&255)});
+        if(!PresetExtensions.TryGetValue(type,out allowed)||allowed.Contains(Path.GetExtension(target),StringComparer.OrdinalIgnoreCase))return;
+        throw new ArgumentException("预设 "+Path.GetFileName(preset)+" 输出 "+allowed[0]+"，Media Encoder 会把 "+Path.GetFileName(target)+" 改写成该扩展名，me wait 等不到成片。请把目标改为 "+Path.ChangeExtension(target,allowed[0])+"，或换用输出 "+Path.GetExtension(target)+" 的预设。");
+    }
+    // 目标没出现时，找同名但扩展名不同、或 ME 为避免覆盖而加了 _1 的文件，写进超时提示。
+    static string MeWaitSiblings(string file){
+        string stem=Path.GetFileNameWithoutExtension(file);
+        var same=new System.Text.RegularExpressions.Regex("^"+System.Text.RegularExpressions.Regex.Escape(stem)+@"(_\d+)?$",System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        var hits=new DirectoryInfo(Path.GetDirectoryName(file)).GetFiles()
+            .Where(f=>!f.Extension.Equals(".xmp",StringComparison.OrdinalIgnoreCase)&&same.IsMatch(Path.GetFileNameWithoutExtension(f.Name)))
+            .OrderByDescending(f=>f.LastWriteTimeUtc).Take(3).Select(f=>f.Name).ToArray();
+        return hits.Length==0?"":"。同一文件夹里有 "+String.Join("、",hits)+"，ME 可能按预设改了扩展名或加了序号，请核对";
+    }
+
     // ---------- 等待 Media Encoder 成片 ----------
     // adobe me wait 文件 [--timeout 秒] [--settle 秒]
     // 只看文件：大小和修改时间连续 settle 秒不变，且结构核验通过，才算写完。
@@ -166,7 +194,7 @@ partial class Adobe {
             if(meAbsentSince>=0&&now-meAbsentSince>=60000)
                 throw new InvalidOperationException("Media Encoder 已连续 60 秒未运行，成片仍未写完："+file+(lastError!=null?"（"+lastError+"）":""));
             if(now>=timeout*1000L)
-                throw new TimeoutException("等待成片超时（"+timeout+" 秒）："+file+(info.Exists?"，当前 "+info.Length+" 字节":"，文件尚未出现")+(lastError!=null?"；"+lastError:""));
+                throw new TimeoutException("等待成片超时（"+timeout+" 秒）："+file+(info.Exists?"，当前 "+info.Length+" 字节":"，文件尚未出现"+MeWaitSiblings(file))+(lastError!=null?"；"+lastError:""));
             Thread.Sleep(500);
         }
     }

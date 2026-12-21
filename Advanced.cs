@@ -314,6 +314,8 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         string ext=key=="ae.frame"?".png":key=="ae.save-as"?".aep":key=="ps.psd"?".psd":key=="pdf.extract"?".pdf":null;
         if(ext!=null)Need(x.Last().EndsWith(ext,StringComparison.OrdinalIgnoreCase),"需要 "+ext);
         if(app=="pdf"&&op!="status")Need(x[0].EndsWith(".pdf",StringComparison.OrdinalIgnoreCase),"需要 PDF。");
+        if(key=="pr.encode")CheckPresetExtension(x[1],x[0]);
+        if(key=="me.enqueue")CheckPresetExtension(x[1],x[2]);
         if(key=="me.start")Need(x[0]=="all","必须明确指定 all。");
         if(key=="pr.volume"||key=="pr.audio-effect")Need(x[0].StartsWith("A"),"需要音频轨道，如 A1。");
         if(key=="pr.import-ae")Need(x[0].EndsWith(".aep",StringComparison.OrdinalIgnoreCase),"需要 .aep 工程。");
