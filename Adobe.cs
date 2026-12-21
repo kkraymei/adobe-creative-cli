@@ -322,7 +322,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         long nextDialogCheck=0;
         try{
             var nextBridgeCheck=3000L;
-            while(clock.Elapsed.TotalSeconds<(action=="batch"?3600:action=="render"||action=="export"?1800:action=="action"?600:(action=="import"?600:(action=="open"||action=="subject"||action=="save-as"||action=="psd"||action=="encode")?120:action=="assemble"?600:claimSeconds+2))){
+            while(clock.Elapsed.TotalSeconds<(action=="batch"?3600:action=="render"||action=="export"?1800:action=="action"?600:(action=="import"?600:(action=="open"||action=="subject"||action=="save-as"||action=="psd"||action=="encode")?120:action=="assemble"||action=="import-xml"?600:claimSeconds+2))){
                 if(ps&&action=="export"&&!String.IsNullOrEmpty(value)&&clock.ElapsedMilliseconds>=nextDialogCheck){
                     nextDialogCheck=clock.ElapsedMilliseconds+150;
                     TryDismissPsExportError(value);
@@ -479,6 +479,49 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         if(!apply)return new {preview=true,action="assemble",sequence=name,count=cuts.Count,seconds=Math.Round(total,3),cuts,target=status};
         return Call(false,"assemble",name,"",0,Field(status,"path"),"","pr",args.ToArray());
     }
+    // adobe pr import-xml 序列.xml：把 FCP7 XML（xmeml）导入当前工程，交给 Premiere 自带的 XML 导入器建序列。
+    // 预览只在本地读 XML：序列名、片段数、引用的素材，素材缺失时拒绝（否则导入后全是离线片段）。
+    // 执行后回读新建序列的尺寸、帧率、各片段入出点与是否离线；有离线片段时 partial（退出码 3）。不改动已有序列。
+    const string ImportXmlUsage="adobe pr import-xml 序列.xml [--apply]";
+    static string MediaPathFromUrl(string url){
+        string u=url.Trim();
+        if(!u.StartsWith("file:",StringComparison.OrdinalIgnoreCase))return null;
+        u=u.Substring(5);
+        if(u.StartsWith("//localhost/",StringComparison.OrdinalIgnoreCase))u=u.Substring(11);
+        else if(u.StartsWith("///"))u=u.Substring(2);
+        else if(u.StartsWith("//"))return Uri.UnescapeDataString("\\\\"+u.Substring(2).Replace('/','\\'));// UNC
+        u=Uri.UnescapeDataString(u);
+        if(System.Text.RegularExpressions.Regex.IsMatch(u,@"^/[A-Za-z]:"))u=u.Substring(1);
+        return u.Replace('/','\\');
+    }
+    static object PrImportXml(List<string> a,bool apply){
+        Need(a.Count==1&&!a[0].StartsWith("--")&&!String.IsNullOrWhiteSpace(a[0]),ImportXmlUsage);
+        string xml=Path.GetFullPath(a[0]);
+        Need(Path.GetExtension(xml).Equals(".xml",StringComparison.OrdinalIgnoreCase),"需要 FCP7 XML（.xml）文件。");
+        Need(File.Exists(xml),"找不到 XML 文件 "+xml);
+        XDocument doc;
+        try{doc=XDocument.Load(xml);}
+        catch(XmlException e){throw new ArgumentException("XML 无法解析："+e.Message);}
+        Need(doc.Root!=null&&doc.Root.Name.LocalName=="xmeml","不是 FCP7 XML：根元素应为 xmeml。");
+        var sequences=doc.Root.Descendants("sequence").Select(q=>(object)new Map{
+            {"name",(string)q.Element("name")??""},
+            {"video",q.Descendants("video").Elements("track").Elements("clipitem").Count()},
+            {"audio",q.Descendants("audio").Elements("track").Elements("clipitem").Count()}}).ToList();
+        Need(sequences.Count>0,"XML 里没有 sequence。");
+        var media=new List<string>();var unsupported=new List<string>();
+        foreach(var url in doc.Root.Descendants("pathurl").Select(e=>(string)e)){
+            var local=MediaPathFromUrl(url??"");
+            if(local==null){unsupported.Add(url);continue;}
+            if(!media.Contains(local,StringComparer.OrdinalIgnoreCase))media.Add(local);
+        }
+        Need(unsupported.Count==0,"只支持本地 file: 路径的素材："+String.Join(", ",unsupported.Take(3)));
+        var missing=media.Where(f=>!File.Exists(f)).ToList();
+        Need(missing.Count==0,"XML 引用的素材不存在："+String.Join(", ",missing.Take(5)));
+        var status=Call(false,"status");
+        Need(Field(status,"path")!="","请打开已保存的工程。");
+        if(!apply)return new {preview=true,action="import-xml",xml,sequences,media,target=status};
+        return Call(false,"import-xml",xml,"",0,Field(status,"path"),"","pr",new[]{xml});
+    }
     static object Execute(bool ps,string[] argv){
         string op=argv[0];
         var a=argv.Skip(1).ToList();
@@ -491,6 +534,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         }
         if(!ps&&op=="inspect"){Need(!apply&&a.Count==1,"adobe pr inspect <工程.prproj>");return Inspect(a[0]);}
         if(!ps&&op=="assemble")return PrAssemble(a,apply);
+        if(!ps&&op=="import-xml")return PrImportXml(a,apply);
         var writes=ps?new[]{"show","hide","open","export"}:new[]{"import","marker"};
         Need(writes.Contains(op),"未知操作，请运行 adobe --help。");
         if(!ps&&op=="import")return PrImport(a,apply);

@@ -259,6 +259,43 @@ function host(module,req) {
             ensure(made,"Could not create sequence");
             return json({created:seqName,sequenceId:made.sequenceID?String(made.sequenceID):"",cuts:subs.length,bin:String(bin.name),imported:need});
         }
+        if(action==="import-xml"){
+            // x = [xml]。交给 Premiere 自带的 FCP XML 导入器；按导入前后的序列 ID 找出新建的序列并回读。
+            // 素材链接是异步的：刚导入时可能短暂显示离线，最多等约 10 秒再定论。
+            var xf=File(x[0]);ensure(xf.exists,"Missing XML: "+x[0]);
+            var TICKS=254016000000,before={},made=[],offline,tries;
+            for(i=0;i<p.sequences.numSequences;i++)before[String(p.sequences[i].sequenceID)]=1;
+            ensure(p.importFiles([xf.fsName],true,p.rootItem,false),"Import failed");
+            var describe=function(q){
+                var clips=[],off=0,kk,ii,jj,trs,c,pi,isOff,mp;
+                for(kk=0;kk<2;kk++){
+                    trs=kk?q.audioTracks:q.videoTracks;
+                    for(ii=0;ii<trs.numTracks;ii++)for(jj=0;jj<trs[ii].clips.numItems;jj++){
+                        c=trs[ii].clips[jj];pi=c.projectItem;isOff=false;mp="";
+                        try{isOff=!!(pi&&pi.isOffline());}catch(e1){}
+                        try{mp=pi?String(pi.getMediaPath()):"";}catch(e2){}
+                        if(isOff)off++;
+                        clips.push({track:(kk?"A":"V")+(ii+1),name:String(c.name),start:c.start.seconds,end:c.end.seconds,
+                            "in":c.inPoint.seconds,out:c.outPoint.seconds,offline:isOff,media:mp});
+                    }
+                }
+                var tb=Number(q.timebase);
+                return {name:String(q.name),id:String(q.sequenceID),width:q.frameSizeHorizontal,height:q.frameSizeVertical,
+                    timebase:String(q.timebase),fps:tb>0?Math.round(TICKS/tb*1000)/1000:null,
+                    duration:Number(q.end)/TICKS,clips:clips,offline:off};
+            };
+            for(tries=0;tries<=40;tries++){
+                made=[];offline=0;
+                for(i=0;i<p.sequences.numSequences;i++){
+                    var nq=p.sequences[i];if(before[String(nq.sequenceID)])continue;
+                    var d=describe(nq);made.push(d);offline+=d.offline;
+                }
+                if(made.length&&!offline)break;
+                if(tries<40)$.sleep(250);
+            }
+            ensure(made.length,"The XML created no sequence");
+            return json({xml:xf.fsName,sequences:made,offline:offline,partial:offline>0});
+        }
         if(action==="create"){
             var inputs=[];
             for(i=1;i<x.length;i++){

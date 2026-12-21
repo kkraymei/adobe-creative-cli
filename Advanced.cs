@@ -23,6 +23,7 @@ adobe pr effects V1 片段号 | opacity V1 片段号 百分比 | fade V1 片段�
 adobe pr trim V1 片段号 尾部缩短秒数 | move V1 片段号 偏移秒数
 adobe pr volume A1 片段号|all 分贝 | audio-effects | audio-effect A1 片段号|all 效果名
 adobe pr assemble 新序列名 --cuts 清单.json|-   按剪辑清单粗剪成新序列
+adobe pr import-xml 序列.xml   导入 FCP7 XML 为新序列，回读片段入出点与离线状态
 adobe pr export 新文件.mp4 预设.epr | encode 新文件.mp4 预设.epr | save
 adobe ae status | comps | layers 合成ID | comp 名称 宽 高 秒 帧率
 adobe ae media 合成ID 文件 | text 合成ID 文字 | fade 合成ID 层号 秒
@@ -80,7 +81,7 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         add("pr.effects",Def("?ti",true,CommandFlow.Host));add("pr.opacity",Def("tio",true,CommandFlow.Host));add("pr.trim",Def("tid",true,CommandFlow.Host));
         add("pr.move",Def("tim",true,CommandFlow.Host));// 音频：音量为片段增益（-96 至 +15 dB）；音频效果名用 pr audio-effects 查看（随界面语言）。
         add("pr.volume",Def("tkg",true,CommandFlow.Host));add("pr.audio-effects",Def("?",true,CommandFlow.Host));add("pr.audio-effect",Def("tks",true,CommandFlow.Host));
-        add("pr.assemble",Def(null,false,CommandFlow.Host));
+        add("pr.assemble",Def(null,false,CommandFlow.Host));add("pr.import-xml",Def(null,false,CommandFlow.Host));
         add("pr.export",Def("ne",true,CommandFlow.Host));add("pr.encode",Def("ne",true,CommandFlow.Host));add("pr.save",Def("",true,CommandFlow.Host));add("pr.fade",Def("tid",true,CommandFlow.Host));
         add("pr.status",Def(null,false,CommandFlow.Host));add("pr.sequences",Def(null,false,CommandFlow.Host));add("pr.bins",Def(null,false,CommandFlow.Host));
         add("pr.timeline",Def(null,false,CommandFlow.Host));add("pr.inspect",Def(null,false,CommandFlow.Offline));add("pr.import",Def(null,false,CommandFlow.Host));add("pr.marker",Def(null,false,CommandFlow.Host));
