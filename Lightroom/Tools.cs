@@ -142,7 +142,7 @@ internal static class Tools {
                 }
             }catch(Exception e){
                 Console.WriteLine(Json.Encode(new {success=false,completed=results.Count,results}));
-                Console.Error.WriteLine(e.Message);return write?3:1;
+                Cli.Fail(e.Message,e);return write?3:1;
             }
         }
         Console.WriteLine(Json.Encode(op=="call"?(object)results[0]:results));return 0;

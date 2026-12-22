@@ -230,7 +230,7 @@ internal static partial class Plans {
                     } else receipt["collection_existed"]=create;
                 }
                 int wait=PhotoSeconds(files.Count,seconds,timed);
-                if(wait>600)Console.Error.WriteLine("正在导入 "+files.Count+" 个文件，最长等待 "+wait+" 秒。请不要中断；万一中断，等 Lightroom 完成后仍可用 lr rollback 移除。");
+                if(wait>600)Cli.Note("正在导入 "+files.Count+" 个文件，最长等待 "+wait+" 秒。请不要中断；万一中断，等 Lightroom 完成后仍可用 lr rollback 移除。");
                 // Saved before sending, so a rollback can still find the photos if this process is killed while waiting.
                 receipt["import_sent"]=true;
                 Approval.WriteReceipt(path,Json.Encode(receipt));
@@ -273,8 +273,8 @@ internal static partial class Plans {
                 {"imported",unknown?null:(object)((IList)receipt["imported_ids"]).Count},{"already_in_catalog",before.Count},{"error",Json.Get(receipt,"error")},
                 {"collection",Json.Get(p,"collection_name")},{"created_collection",Json.Get(receipt,"created_collection")},{"collection_count",Json.Get(receipt,"collection_count")},
                 {"ids",String.Join(",",ids)},{"rollback","lr rollback \""+path+"\" --apply"}}));
-            if(unknown)Console.Error.WriteLine("导入结果未知："+receipt["error"]+" Lightroom 可能仍在导入，请不要重新导入。等它完成后核对收藏夹；要撤销时运行 lr rollback，它会按路径找回本次导入的照片，Lightroom 仍在忙时会拒绝且不消耗回滚机会。");
-            else if(code!=0)Console.Error.WriteLine("导入未完全成功，回执见 "+path+Approval.AppliedSuffix+"。可用 lr rollback 移除已导入的照片。");
+            if(unknown)Cli.Fail("导入结果未知："+receipt["error"]+" Lightroom 可能仍在导入，请不要重新导入。等它完成后核对收藏夹；要撤销时运行 lr rollback，它会按路径找回本次导入的照片，Lightroom 仍在忙时会拒绝且不消耗回滚机会。");
+            else if(code!=0)Cli.Fail("导入未完全成功，回执见 "+path+Approval.AppliedSuffix+"。可用 lr rollback 移除已导入的照片。");
             return code;
         }
     }

@@ -8,6 +8,9 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Map = System.Collections.Generic.Dictionary<string, object>;
 
+// adobe.exe and lr.exe are built from the same sources and carry the same version.
+internal static class Product { public const string Version = "2.3.3"; }
+
 // No answer within the time limit. Delivered: Lightroom took the request, so the work may still go on or be done.
 internal sealed class NoReplyException : TimeoutException {
     public readonly bool Delivered;

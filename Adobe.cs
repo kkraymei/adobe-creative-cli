@@ -16,7 +16,7 @@ using Map=System.Collections.Generic.Dictionary<string,object>;
 [assembly: System.Reflection.AssemblyInformationalVersion(Adobe.Version)]
 
 partial class Adobe {
-    internal const string Version="2.3.3";
+    internal const string Version=Product.Version;
     const string Help="Adobe CLI "+Version+@" · Windows
   adobe doctor                        检查应用与命令路径
   adobe commands [--level 等级]       列出命令交互分级 headless|host|launch|human
@@ -55,11 +55,6 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         return app==null?null:app.Path;
     }
     static string Ps {get{return InstalledApp("ps");}}
-    static readonly string Lr=Environment.GetEnvironmentVariable("ADOBE_LR_EXE")??FindLr();
-    static string FindLr(){
-        string local=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Lightroom","lr.exe");
-        return File.Exists(local)?local:@"C:\Apps\AdobeCLI\Lightroom\lr.exe";
-    }
     static void Need(bool ok,string msg){if(!ok)throw new ArgumentException(msg);}
     static T RetryMark<T>(T error,bool retryable,bool delivered,string reason) where T:Exception{
         error.Data[RetryableKey]=retryable;error.Data[RetryDeliveredKey]=delivered;error.Data[RetryReasonKey]=reason;
@@ -176,9 +171,12 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         }
         return s.Append('\\',slashes*2).Append('"').ToString();
     }
+    // lr 的代码就在本程序内（Lightroom\*.cs），报错统一为 JSON。ADOBE_LR_EXE 可改用外部程序，主要供测试使用。
     static int Lightroom(string[] args){
-        Need(File.Exists(Lr),"找不到 lr.exe，可设置 ADOBE_LR_EXE。");
-        using(var p=Process.Start(new ProcessStartInfo(Lr,String.Join(" ",args.Select(Quote))){UseShellExecute=false})){
+        string external=Environment.GetEnvironmentVariable("ADOBE_LR_EXE");
+        if(String.IsNullOrEmpty(external)){Cli.JsonErrors=true;return Cli.Run(args);}
+        Need(File.Exists(external),"找不到 ADOBE_LR_EXE 指定的程序。");
+        using(var p=Process.Start(new ProcessStartInfo(external,String.Join(" ",args.Select(Quote))){UseShellExecute=false})){
             p.WaitForExit();return p.ExitCode;
         }
     }
@@ -690,7 +688,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
                     ai=Type.GetTypeFromProgID("Illustrator.Application")!=null,
                     id=Type.GetTypeFromProgID("InDesign.Application")!=null,
                     acr=File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFiles),@"Adobe\Plug-Ins\CC\File Formats\Camera Raw.8bi")),
-                    lr=File.Exists(Lr),ps=installed.Contains("ps"),pr=installed.Contains("pr"),
+                    lr=installed.Contains("lr"),ps=installed.Contains("ps"),pr=installed.Contains("pr"),
                     ae=installed.Contains("ae"),me=installed.Contains("me"),br=installed.Contains("br"),pdf=Type.GetTypeFromProgID("AcroExch.PDDoc")!=null,premiereBridge=File.Exists(Path.Combine(Root,@"..\Adobe\CEP\extensions\io.github.kkraymei.adobecli\bus.js"))}));
                 return 0;
             }

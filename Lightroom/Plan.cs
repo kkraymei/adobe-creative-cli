@@ -284,7 +284,7 @@ internal static partial class Plans {
             Console.WriteLine(Json.Encode(new Map{{"success",code==0},{"plan",path},{"status",receipt["status"]},{"count",ids.Count},
                 {"completed",completed.Count},{"verified",receipt["verified"]},{"mismatches",Json.Get(receipt,"mismatches")},
                 {"error",Json.Get(receipt,"error")},{"ids",String.Join(",",ids)},{"rollback","lr rollback \""+path+"\" --apply"}}));
-            if(code!=0)Console.Error.WriteLine("执行未完全成功，回执见 "+path+Approval.AppliedSuffix+"。可用 lr rollback 恢复。");
+            if(code!=0)Cli.Fail("执行未完全成功，回执见 "+path+Approval.AppliedSuffix+"。可用 lr rollback 恢复。");
             return code;
         }
     }
@@ -347,7 +347,7 @@ internal static partial class Plans {
         bool ready=verb=="apply"?status=="approved":status=="applied";
         Console.WriteLine(Json.Encode(new Map{{"preview",true},{"action",verb},{"plan",path},{"op",plan["op"]},{"status",status},
             {"ready",ready},{"count",ids.Count},{"ids",String.Join(",",ids)},{"expires",plan["expires"]}}));
-        if(!ready)Console.Error.WriteLine(verb=="apply"
+        if(!ready)Cli.Fail(verb=="apply"
             ?(status=="pending"?"计划尚未批准：由你本人在终端运行 lr approve \""+path+"\"。":"计划状态为 "+status+"，不能执行。")
             :"计划状态为 "+status+"，只有已执行的计划可以回滚。");
         return ready?0:2;

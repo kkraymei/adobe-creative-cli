@@ -8,8 +8,8 @@ using System.Text;
 using Map = System.Collections.Generic.Dictionary<string, object>;
 
 internal static partial class Cli {
-    public const string Version = "2.1.0";
-    const string Help = @"lr 2.1.0 | Lightroom Classic 本地命令行
+    public const string Version = Product.Version;
+    const string Help = "lr "+Version+@" | Lightroom Classic 本地命令行
   lr tools [NAME] | lr call NAME [--file params.json] [--apply]
   lr workflow steps.json [--apply]   写入工作流默认只预览
   lr review --ids 12,34 | --selected --expect 2
@@ -47,6 +47,26 @@ internal static partial class Cli {
 结果为 JSON，错误输出到 stderr。lr --version 显示版本。";
     static readonly string[] Sliders = {"Exposure2012","Contrast2012","Highlights2012","Shadows2012",
         "Whites2012","Blacks2012","Texture","Clarity2012","Dehaze","Vibrance","Saturation"};
+    // "adobe lr" sets this: messages on stderr become one JSON object per line, {"note":...} or {"error":...}.
+    // Run as lr.exe, they stay plain text.
+    internal static bool JsonErrors=false;
+    internal static void Note(string message) {
+        Console.Error.WriteLine(JsonErrors ? Json.Encode(new Map{{"note",message}}) : message);
+    }
+    internal static void Fail(string message, Exception e=null) {
+        if(!JsonErrors) { Console.Error.WriteLine(message); return; }
+        var error=new Map{{"error",message}};
+        var dialog=e as HostDialogException;
+        var silent=e as NoReplyException;
+        if(dialog!=null) Reason(error,false,dialog.Delivered,"host-dialog");
+        else if(e is HostBusyException) Reason(error,true,false,"app-busy");
+        else if(silent!=null) Reason(error,false,silent.Delivered,"delivery-timeout");
+        if(dialog!=null) error["dialogs"]=dialog.Dialogs;
+        Console.Error.WriteLine(Json.Encode(error));
+    }
+    static void Reason(Map error, bool retryable, bool delivered, string reason) {
+        error["retryable"]=retryable; error["delivered"]=delivered; error["retryReason"]=reason;
+    }
     static void Check(bool ok, string message) { if (!ok) throw new ArgumentException(message); }
     static int Number(string s, int min, int max, string key) {
         int value;
@@ -238,7 +258,7 @@ internal static partial class Cli {
         Check(planFile==null || Plans.Plannable.Contains(op),"--plan 适用于 develop、auto、preset apply、rate。");
         // Catalog edits from agents and scripts go through an approved plan (export only writes new files).
         if(apply && op!="export" && !Approval.DirectAllowed(Plans.DirectApplyVariable)) throw new ArgumentException(Plans.GateMessage);
-        if(selected) Console.Error.WriteLine("提醒：无明确选区时 Lightroom 可能返回整个胶片栏。");
+        if(selected) Note("提醒：无明确选区时 Lightroom 可能返回整个胶片栏。");
         string path=null;
         if(apply && selected) {
             path=Json.Get(lr.Call("get_catalog_info",new {}),"path") as string;
@@ -298,7 +318,7 @@ internal static partial class Cli {
                 }
             } catch(Exception e) {
                 Console.WriteLine(Json.Encode(new {success=false,completedBeforeBatch=i,batchIds=batch,reports}));
-                Console.Error.WriteLine(e.Message+" 已停止，当前批次可能已部分生效，请检查后再执行。");
+                Fail(e.Message+" 已停止，当前批次可能已部分生效，请检查后再执行。",e);
                 return 3;
             }
         }
@@ -314,7 +334,7 @@ internal static partial class Cli {
         // Every write runs on this thread until it returns.
         using(argv.Contains("--apply")?new KeepAwake():null)return Run(argv);
     }
-    static int Run(string[] argv) {
+    internal static int Run(string[] argv) {
         System.Threading.Thread.CurrentThread.CurrentCulture = CultureInfo.InvariantCulture;
         try {
             var q=new Queue<string>(argv);
@@ -341,13 +361,13 @@ internal static partial class Cli {
                 return Write(op,o,preset,lr);
             }
         } catch(ArgumentException e) {
-            Console.Error.WriteLine(e.Message); return 2;
+            Fail(e.Message); return 2;
         } catch(HostDialogException e) {
-            Console.Error.WriteLine(e.Message); return 1;
+            Fail(e.Message,e); return 1;
         } catch(HostBusyException e) {
-            Console.Error.WriteLine(e.Message); return 1;
+            Fail(e.Message,e); return 1;
         } catch(Exception e) {
-            Console.Error.WriteLine(e.GetBaseException().Message+" 请确认 Lightroom Classic 已打开目录，增效工具管理器中 LRCCli 2 已启动。");
+            Fail(e.GetBaseException().Message+" 请确认 Lightroom Classic 已打开目录，增效工具管理器中 LRCCli 2 已启动。",e);
             return 1;
         }
     }

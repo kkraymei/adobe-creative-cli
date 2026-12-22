@@ -122,7 +122,7 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
 
         foreach(var op in new[]{"status","read","inspect","export","preset","batch","apply","rollback"})add("iedt."+op,Def(null,false,CommandFlow.IedtTool));
 
-        // Lightroom 的 lr.exe 自带参数校验；这里登记哪些操作需要已安装的 Lightroom。
+        // Lightroom 的命令自带参数校验；这里登记哪些操作需要已安装的 Lightroom。
         add("lr.--version",Def(null,false,CommandFlow.OfflinePreviewAware));add("lr.tools",Def(null,false,CommandFlow.OfflinePreviewAware));
         foreach(var op in new[]{"status","selected","search","review","workflow","apply","rollback","import"})add("lr."+op,Def(null,false,CommandFlow.Installed));
         // 审批：人在交互终端输入摘要，或在对话中批准后由 AI 用 --code 记录；不接触 Lightroom。

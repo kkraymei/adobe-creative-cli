@@ -371,7 +371,9 @@ partial class Adobe {
             string e=errText.Trim();
             if(p.ExitCode!=0&&e.Length>0&&!result.ContainsKey("error")){
                 Map em=null;
-                if(e.StartsWith("{"))try{em=Json.Parse(e);}catch(FormatException){}
+                // lr 可能先输出 {"note":...} 提示行，错误总在最后一行。
+                string last=e.Substring(e.LastIndexOf('\n')+1);
+                if(last.StartsWith("{"))try{em=Json.Parse(last);}catch(FormatException){}
                 result["error"]=em!=null&&em.ContainsKey("error")?em["error"]:e;
                 if(em!=null)foreach(var kv in em)if(kv.Key!="error"&&!result.ContainsKey(kv.Key))result[kv.Key]=kv.Value;
             }
