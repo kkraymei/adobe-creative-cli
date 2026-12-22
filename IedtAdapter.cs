@@ -18,9 +18,10 @@ Sony Imaging Edge Edit
  read opens Edit on a temporary copy. Export and batch return outputs for Flow steps.
  JPEG to JPG: radius, center, periphery, curve-y/r/g/b, rotate, tilt (tenths), crop-width and crop-height. ARW export/batch jpg|tif also accept rotate, tilt and crop (not XML). JPEG read also accepts display-highlights/shadows/gamut.
  RAW settings: look, exposure, wb, dro, contrast, whites, blacks, highlights, shadows, fade, hue, saturation, tint, sharpness, clarity, fineness, radius, center, periphery, distortion, ca, nr, nr-gain, nr-edge, nr-chroma, curve-y/r/g/b. See IEDT README for ranges.";
+ static string IedtExe(){return Environment.GetEnvironmentVariable("IEDT_EXE")??Path.GetFullPath(Path.Combine(ProgramDir(),@"..\IEDT\iedt.exe"));}
  static object Iedt(string app,string[] av){
   Need(av.Length>0&&new[]{"status","read","inspect","export","preset","batch","apply","rollback"}.Contains(av[0])&&!av.Contains("--flow"),IedtHelp);
-  string exe=Environment.GetEnvironmentVariable("IEDT_EXE")??Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,@"..\IEDT\iedt.exe"));
+  string exe=IedtExe();
   Need(File.Exists(exe),"Set IEDT_EXE to iedt.exe");
   var info=new ProcessStartInfo(exe,String.Join(" ",av.Select(Quote))){
    UseShellExecute=false,RedirectStandardOutput=true,RedirectStandardError=true,

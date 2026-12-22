@@ -88,8 +88,7 @@ partial class Adobe {
     }
 
     static Map FlowReadyIedt(string app){
-        string tool=Environment.GetEnvironmentVariable("IEDT_EXE")??Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,@"..\IEDT\iedt.exe"));
-        bool installed=File.Exists(tool);
+        bool installed=File.Exists(IedtExe());
         return FlowReadyResult(app,"cli",installed,true,0,installed?"installed":"not-installed");
     }
 
