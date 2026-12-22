@@ -174,7 +174,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
     // lr 的代码就在本程序内（Lightroom\*.cs），报错统一为 JSON。ADOBE_LR_EXE 可改用外部程序，主要供测试使用。
     static int Lightroom(string[] args){
         string external=Environment.GetEnvironmentVariable("ADOBE_LR_EXE");
-        if(String.IsNullOrEmpty(external)){Cli.JsonErrors=true;return Cli.Run(args);}
+        if(String.IsNullOrEmpty(external))return Cli.Run(args);
         Need(File.Exists(external),"找不到 ADOBE_LR_EXE 指定的程序。");
         using(var p=Process.Start(new ProcessStartInfo(external,String.Join(" ",args.Select(Quote))){UseShellExecute=false})){
             p.WaitForExit();return p.ExitCode;
@@ -319,162 +319,186 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
             }
         }
     }
+    // 一次宿主请求用到的文件，以及它们此刻归谁。请求、响应与运行标记都带应用前缀，不同宿主的在途请求互不阻塞。
+    // Script 为真时以 JSX 启动 Photoshop；否则写入信箱文件，由 CEP 扩展改名认领。
+    sealed class HostRequest{
+        public readonly string Module,Id,Stem,Output,Pending,Withdrawn,Input;
+        public readonly bool Script;
+        public bool Owned;       // 请求文件由本进程写出，且尚未被认领或撤回
+        public bool ClaimSeen;   // 已确认扩展取走了请求
+        bool ownsWithdrawn;
+        public HostRequest(string module,bool script){
+            Module=module;Script=script;Id=Guid.NewGuid().ToString("N");
+            Stem=Path.Combine(Root,module+"-"+Id);
+            Output=Stem+".json";Pending=Stem+".in";Withdrawn=Stem+".withdrawn";
+            Input=script?Stem+".jsx":Path.Combine(Root,module+"-request.json");
+        }
+        public void MarkClaimed(){Owned=false;ClaimSeen=true;}
+        // 原子撤回未认领的请求，成功返回 true。返回 false 时：blocked 为空表示已被认领，否则归属不明，请求仍记在本进程名下。
+        public bool Withdraw(out Exception blocked){
+            blocked=null;
+            try{File.Move(Input,Withdrawn);Owned=false;ownsWithdrawn=true;return true;}
+            catch(FileNotFoundException){MarkClaimed();}
+            catch(DirectoryNotFoundException){MarkClaimed();}
+            catch(IOException e){blocked=e;}
+            catch(UnauthorizedAccessException e){blocked=e;}
+            return false;
+        }
+        public void Cleanup(){
+            Exception blocked;
+            if(Owned){if(Script)HostDeleteFile(Input);else Withdraw(out blocked);}
+            if(ownsWithdrawn)HostDeleteFile(Withdrawn);
+            HostDeleteFile(Output);
+            HostDeleteFile(Pending);
+        }
+    }
     static Map CallOnce(bool ps,string action,string value="",string doc="",int width=0,string project="",string seq="",string module="pr",string[] args=null,int claimLimit=0){
         // 宿主已有弹窗时不发送：命令会卡在宿主里，直到有人处理。claimLimit 只用于 MeRunning，由调用方自己检查。
         if(claimLimit==0)DialogGate(ps?"ps":module);
         if(ps&&UseUxpBackend){
-            if(Environment.GetEnvironmentVariable("ADOBE_FLOW_CHILD")=="1"){
-                if(!true.Equals(CcState(FlowReadyFindApp("ps"))["uxpReady"]))
-                    throw RetryMark(new TimeoutException("Flow 中 Photoshop UXP 心跳已失效。"),true,false,"heartbeat-unavailable");
-            }else{
-                var recovery=UxpRecover(true,20000);
-                if(!true.Equals(recovery["ready"])){
-                    string reason=Field(recovery,"reason");
-                    ArgumentException e=new ArgumentException("UXP 未就绪 "+reason+" "+Field(recovery,"error"));
-                    bool transient=reason=="busy"||reason=="uxp_running"||reason=="uxp_pending"||reason=="timeout"||reason=="load_failed";
-                    throw RetryMark(e,transient,false,"uxp-"+reason);
-                }
-            }
+            RequireUxp();
             return UxpCall(action,value,doc,width,args);
         }
-        var id=Guid.NewGuid().ToString("N");
         if(ps)module="ps";
-        bool flowPs=ps&&Environment.GetEnvironmentVariable("ADOBE_FLOW_CHILD")=="1";
-        if(flowPs&&!true.Equals(CcState(FlowReadyFindApp("ps"))["ready"]))
-            throw RetryMark(new TimeoutException("Flow 中 Photoshop CEP 心跳已失效，已阻止 JSX 自动启动。"),true,false,"heartbeat-unavailable");
-        // 交互上限低于 launch 时，CEP 未就绪也不以 JSX 启动 Photoshop（会抢焦点）。
-        var maxLevel=ps&&!flowPs?MaxInteraction():null;
-        if(maxLevel.HasValue&&maxLevel.Value<Interaction.Launch&&!PsBridgeReady())
-            throw RetryMark(new TimeoutException("Photoshop CEP 心跳不可用；"+MaxInteractionVar+"="+InteractionName(maxLevel.Value)+" 禁止以 JSX 自动启动 Photoshop。"),true,false,"heartbeat-unavailable");
-        bool script=ps&&!flowPs&&!PsBridgeReady();
-        // 请求、响应与运行标记都带应用前缀，不同宿主的在途请求互不阻塞。
-        string stem=Path.Combine(Root,module+"-"+id),output=stem+".json",pending=stem+".in",withdrawn=script?null:stem+".withdrawn",input=script?stem+".jsx":Path.Combine(Root,module+"-request.json");
-        bool ownsInput=false,ownsWithdrawn=false,claimDetected=false;
+        var request=new HostRequest(module,ps&&PsNeedsScript());
         // 仅状态查询允许较慢的宿主初始化。单次提交不重发；已标记可重试的未认领错误由外层 Call 重新提交。
         int claimSeconds=claimLimit>0?claimLimit:action=="status" && module!="au"?60:20;
         var expires=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+claimSeconds*1000;
-        var q=new {id,action,value,doc,width,path=value,project,seq,expires,args};
+        var q=new {id=request.Id,action,value,doc,width,path=value,project,seq,expires,args};
         var clock=Stopwatch.StartNew();
-        if(script){
-            using(var reader=new StreamReader(typeof(Adobe).Assembly.GetManifestResourceStream("Photoshop.jsx"))){
-                string jsx=reader.ReadToEnd().Replace("/*OUTPUT*/",Literal(output.Replace('\\','/'))).Replace("/*REQUEST*/",Literal(q));
-                ownsInput=true;
-                File.WriteAllText(input,jsx,new UTF8Encoding(false));
-            }
-            // 用 ShellExecute 启动，Photoshop 不继承本进程的标准输出。否则 PS 冷启动后一直握着管道，
-            // `adobe ps ... | 下一条命令` 或 adobe flow 会等到 PS 退出才结束。
-            if(String.IsNullOrEmpty(Ps))throw new InvalidOperationException("找不到 Photoshop 安装。");
-            using(Process.Start(new ProcessStartInfo(Ps,Quote(input)){UseShellExecute=true})){}
-        }else{
-            if(File.Exists(input)||Directory.GetFiles(Root,module+"-*.running").Length>0)
-                throw RetryMark(new ArgumentException("上一条 "+module+" 请求仍在处理中，请检查应用。"),true,false,"host-busy");
-            string stale=CepStale(module);
-            if(stale!=null)throw RetryMark(new TimeoutException(stale),false,false,"heartbeat-stale");
-            File.WriteAllText(pending,Json.Encode(q),new UTF8Encoding(false));
-            File.Move(pending,input);
-            ownsInput=true;
+        if(request.Script)SubmitScript(request,q);else SubmitMailbox(request,q);
+        try{return AwaitReply(request,action,value,claimSeconds,claimLimit==0?Dialog(module):null,clock);}
+        finally{request.Cleanup();}
+    }
+    static void RequireUxp(){
+        if(Environment.GetEnvironmentVariable("ADOBE_FLOW_CHILD")=="1"){
+            if(!true.Equals(CcState(FlowReadyFindApp("ps"))["uxpReady"]))
+                throw RetryMark(new TimeoutException("Flow 中 Photoshop UXP 心跳已失效。"),true,false,"heartbeat-unavailable");
+            return;
         }
-        // 查找进程约 20 ms，只在请求 1.5 秒内未被扩展认领时检查一次，正常请求不再付这笔开销。
-        bool checkedProcess=script;
-        long nextDialogCheck=0,nextBeatCheck=2000;
-        var dialog=claimLimit==0?Dialog(module):null;
-        try{
-            var nextBridgeCheck=3000L;
-            while(clock.Elapsed.TotalSeconds<(action=="batch"?3600:action=="render"||action=="export"?1800:action=="action"?600:(action=="import"?600:(action=="open"||action=="subject"||action=="save-as"||action=="psd"||action=="encode")?120:action=="assemble"||action=="import-xml"||action=="import-ae"?600:claimSeconds+2))){
-                if(ps&&action=="export"&&!String.IsNullOrEmpty(value)&&clock.ElapsedMilliseconds>=nextDialogCheck){
-                    nextDialogCheck=clock.ElapsedMilliseconds+150;
-                    TryDismissPsExportError(value);
-                }
-                if(!checkedProcess&&clock.ElapsedMilliseconds>1500&&File.Exists(input)){
-                    checkedProcess=true;
-                    Need(Process.GetProcessesByName(HostProcess(module)).Length>0,"请先打开 "+module+"。");
-                }
-                if(module=="br" && clock.ElapsedMilliseconds>=nextBridgeCheck && File.Exists(input)){
-                    nextBridgeCheck=clock.ElapsedMilliseconds+2000;
-                    if(BridgeBlocked())throw new InvalidOperationException("Bridge 主窗口已禁用，请检查并处理启动脚本提示或其他模态对话框，再重试。");
-                }
-                // 发送后才出现的弹窗：只读查询很快报告；写入类操作可能是正常的进度窗口，画面静止才报告。
-                // 弹窗不影响扩展认领，未认领的请求由 finally 撤回；撤回失败说明刚被认领，按已送达报告。
-                if(dialog!=null&&clock.ElapsedMilliseconds>1000&&!File.Exists(output)){
-                    try{dialog.Watch(clock.ElapsedMilliseconds,!RetryReadOnly(action),script||!File.Exists(input));}
-                    catch(HostDialogException e){throw DialogError(e);}
-                }
-                // 等待认领期间扩展停跳（或宿主启动后始终没加载扩展）：原子撤回请求后立即失败，不等满认领超时。
-                if(!script && ownsInput && clock.ElapsedMilliseconds>=nextBeatCheck){
-                    nextBeatCheck=clock.ElapsedMilliseconds+1000;
-                    string stale=CepStale(module);
-                    if(stale!=null){
-                        bool moved=false;
-                        try{File.Move(input,withdrawn);moved=true;}
-                        catch(FileNotFoundException){ownsInput=false;claimDetected=true;}
-                        catch(DirectoryNotFoundException){ownsInput=false;claimDetected=true;}
-                        catch(IOException){}
-                        catch(UnauthorizedAccessException){}
-                        if(moved){
-                            ownsInput=false;ownsWithdrawn=true;
-                            throw RetryMark(new TimeoutException(stale),false,false,"heartbeat-stale");
-                        }
-                    }
-                }
-                if(!script && ownsInput && clock.Elapsed.TotalSeconds>=claimSeconds){
-                    bool moved=false;
-                    try{File.Move(input,withdrawn);moved=true;}
-                    catch(FileNotFoundException){ownsInput=false;claimDetected=true;}
-                    catch(DirectoryNotFoundException){ownsInput=false;claimDetected=true;}
-                    catch(IOException e){
-                        IOException failure=new IOException(module+" CEP 认领状态不明，且无法原子撤回请求，本次不会自动重试。",e);
-                        throw RetryMark(failure,false,true,"withdraw-failed");
-                    }
-                    catch(UnauthorizedAccessException e){
-                        IOException failure=new IOException(module+" CEP 认领状态不明，且无法原子撤回请求，本次不会自动重试。",e);
-                        throw RetryMark(failure,false,true,"withdraw-failed");
-                    }
-                    if(moved){
-                        ownsInput=false;ownsWithdrawn=true;
-                        throw RetryMark(new TimeoutException(module+" CEP 未认领请求，请检查扩展清单和启动状态。"),true,false,"not-claimed");
-                    }
-                }
-                if(File.Exists(output)&&!File.Exists(stem+".running")){
-                    if(!script){ownsInput=false;claimDetected=true;}
-                    string raw;
-                    try{raw=File.ReadAllText(output).TrimStart('\ufeff').Trim();}
-                    catch(IOException){Thread.Sleep(10);continue;}
-                    if(raw.EndsWith("}")){
-                        Map result;
-                        try{result=Json.Parse(raw);}
-                        catch(FormatException e){
-                            if(script){Thread.Sleep(10);continue;}
-                            throw new IOException(module+": "+e.Message);
-                        }
-                        if(result.ContainsKey("error"))throw RetryMark(new IOException(result["error"].ToString()),true,true,"host-error");
-                        return result;
-                    }
-                    if(!script)throw new IOException(module+": "+raw.Substring(0,Math.Min(raw.Length,160)));
-                }
-                Thread.Sleep(15);
-            }
-            bool claimed=!script&&(claimDetected||!File.Exists(input));
-            if(dialog!=null)try{dialog.AtTimeout(script||claimed);}catch(HostDialogException e){throw DialogError(e);}
-            throw RetryMark(new TimeoutException(ps?"Photoshop 未回复，请检查对话框。":"应用未回复，请检查弹窗或在扩展菜单打开 Adobe CLI。"),false,claimed,"delivery-timeout");
-        } finally {
-            if(ownsInput){
-                if(script)HostDeleteFile(input);
-                else{
-                    bool moved=false;
-                    try{File.Move(input,withdrawn);moved=true;}
-                    catch(FileNotFoundException){}
-                    catch(DirectoryNotFoundException){}
-                    catch(IOException){}
-                    catch(UnauthorizedAccessException){}
-                    if(moved)ownsWithdrawn=true;
-                }
-            }
-            if(ownsWithdrawn)HostDeleteFile(withdrawn);
-            HostDeleteFile(output);
-            HostDeleteFile(pending);
+        var recovery=UxpRecover(true,20000);
+        if(true.Equals(recovery["ready"]))return;
+        string reason=Field(recovery,"reason");
+        ArgumentException e=new ArgumentException("UXP 未就绪 "+reason+" "+Field(recovery,"error"));
+        bool transient=reason=="busy"||reason=="uxp_running"||reason=="uxp_pending"||reason=="timeout"||reason=="load_failed";
+        throw RetryMark(e,transient,false,"uxp-"+reason);
+    }
+    // Photoshop 的 CEP 扩展未就绪时改用 JSX 启动；Flow 子进程和较低的交互上限不允许这样做。
+    static bool PsNeedsScript(){
+        if(Environment.GetEnvironmentVariable("ADOBE_FLOW_CHILD")=="1"){
+            if(!true.Equals(CcState(FlowReadyFindApp("ps"))["ready"]))
+                throw RetryMark(new TimeoutException("Flow 中 Photoshop CEP 心跳已失效，已阻止 JSX 自动启动。"),true,false,"heartbeat-unavailable");
+            return false;
+        }
+        // 交互上限低于 launch 时，CEP 未就绪也不以 JSX 启动 Photoshop（会抢焦点）。
+        var maxLevel=MaxInteraction();
+        if(maxLevel.HasValue&&maxLevel.Value<Interaction.Launch&&!PsBridgeReady())
+            throw RetryMark(new TimeoutException("Photoshop CEP 心跳不可用；"+MaxInteractionVar+"="+InteractionName(maxLevel.Value)+" 禁止以 JSX 自动启动 Photoshop。"),true,false,"heartbeat-unavailable");
+        return !PsBridgeReady();
+    }
+    static void SubmitScript(HostRequest request,object q){
+        using(var reader=new StreamReader(typeof(Adobe).Assembly.GetManifestResourceStream("Photoshop.jsx"))){
+            string jsx=reader.ReadToEnd().Replace("/*OUTPUT*/",Literal(request.Output.Replace('\\','/'))).Replace("/*REQUEST*/",Literal(q));
+            request.Owned=true;
+            File.WriteAllText(request.Input,jsx,new UTF8Encoding(false));
+        }
+        // 用 ShellExecute 启动，Photoshop 不继承本进程的标准输出。否则 PS 冷启动后一直握着管道，
+        // `adobe ps ... | 下一条命令` 或 adobe flow 会等到 PS 退出才结束。
+        if(String.IsNullOrEmpty(Ps))throw new InvalidOperationException("找不到 Photoshop 安装。");
+        using(Process.Start(new ProcessStartInfo(Ps,Quote(request.Input)){UseShellExecute=true})){}
+    }
+    static void SubmitMailbox(HostRequest request,object q){
+        string module=request.Module;
+        if(File.Exists(request.Input)||Directory.GetFiles(Root,module+"-*.running").Length>0)
+            throw RetryMark(new ArgumentException("上一条 "+module+" 请求仍在处理中，请检查应用。"),true,false,"host-busy");
+        string stale=CepStale(module);
+        if(stale!=null)throw RetryMark(new TimeoutException(stale),false,false,"heartbeat-stale");
+        File.WriteAllText(request.Pending,Json.Encode(q),new UTF8Encoding(false));
+        File.Move(request.Pending,request.Input);
+        request.Owned=true;
+    }
+    static int ReplySeconds(string action,int claimSeconds){
+        switch(action){
+            case "batch":return 3600;
+            case "render":case "export":return 1800;
+            case "action":case "import":case "assemble":case "import-xml":case "import-ae":return 600;
+            case "open":case "subject":case "save-as":case "psd":case "encode":return 120;
+            default:return claimSeconds+2;
         }
     }
-// 写入类命令统一给出 outputs：本次实际写出的文件，供脚本或下一步直接使用。
+    static Map AwaitReply(HostRequest request,string action,string value,int claimSeconds,HostDialog dialog,Stopwatch clock){
+        string module=request.Module;
+        bool ps=module=="ps",script=request.Script;
+        int limit=ReplySeconds(action,claimSeconds);
+        // 查找进程约 20 ms，只在请求 1.5 秒内未被扩展认领时检查一次，正常请求不再付这笔开销。
+        bool checkedProcess=script;
+        long nextDialogCheck=0,nextBridgeCheck=3000,nextBeatCheck=2000;
+        while(clock.Elapsed.TotalSeconds<limit){
+            if(ps&&action=="export"&&!String.IsNullOrEmpty(value)&&clock.ElapsedMilliseconds>=nextDialogCheck){
+                nextDialogCheck=clock.ElapsedMilliseconds+150;
+                TryDismissPsExportError(value);
+            }
+            if(!checkedProcess&&clock.ElapsedMilliseconds>1500&&File.Exists(request.Input)){
+                checkedProcess=true;
+                Need(Process.GetProcessesByName(HostProcess(module)).Length>0,"请先打开 "+module+"。");
+            }
+            if(module=="br"&&clock.ElapsedMilliseconds>=nextBridgeCheck&&File.Exists(request.Input)){
+                nextBridgeCheck=clock.ElapsedMilliseconds+2000;
+                if(BridgeBlocked())throw new InvalidOperationException("Bridge 主窗口已禁用，请检查并处理启动脚本提示或其他模态对话框，再重试。");
+            }
+            // 发送后才出现的弹窗：只读查询很快报告；写入类操作可能是正常的进度窗口，画面静止才报告。
+            // 弹窗不影响扩展认领，未认领的请求由 Cleanup 撤回；撤回失败说明刚被认领，按已送达报告。
+            if(dialog!=null&&clock.ElapsedMilliseconds>1000&&!File.Exists(request.Output)){
+                try{dialog.Watch(clock.ElapsedMilliseconds,!RetryReadOnly(action),script||!File.Exists(request.Input));}
+                catch(HostDialogException e){throw DialogError(e);}
+            }
+            if(!script)CheckClaim(request,claimSeconds,clock,ref nextBeatCheck);
+            Map reply=ReadReply(request);
+            if(reply!=null)return reply;
+            Thread.Sleep(15);
+        }
+        bool claimed=!script&&(request.ClaimSeen||!File.Exists(request.Input));
+        if(dialog!=null)try{dialog.AtTimeout(script||claimed);}catch(HostDialogException e){throw DialogError(e);}
+        throw RetryMark(new TimeoutException(ps?"Photoshop 未回复，请检查对话框。":"应用未回复，请检查弹窗或在扩展菜单打开 Adobe CLI。"),false,claimed,"delivery-timeout");
+    }
+    // 请求仍未被认领时检查两件事，任一成立就原子撤回并立即失败；撤回时发现已被认领则继续等响应。
+    static void CheckClaim(HostRequest request,int claimSeconds,Stopwatch clock,ref long nextBeatCheck){
+        Exception blocked;
+        // 扩展停跳（或宿主启动后始终没加载扩展）：不等满认领超时。这次撤不回来就留待下次检查。
+        if(request.Owned&&clock.ElapsedMilliseconds>=nextBeatCheck){
+            nextBeatCheck=clock.ElapsedMilliseconds+1000;
+            string stale=CepStale(request.Module);
+            if(stale!=null&&request.Withdraw(out blocked))throw RetryMark(new TimeoutException(stale),false,false,"heartbeat-stale");
+        }
+        // 认领超时：撤不回来时无法判断宿主是否已执行，按已送达报告。
+        if(request.Owned&&clock.Elapsed.TotalSeconds>=claimSeconds){
+            if(request.Withdraw(out blocked))
+                throw RetryMark(new TimeoutException(request.Module+" CEP 未认领请求，请检查扩展清单和启动状态。"),true,false,"not-claimed");
+            if(blocked!=null)
+                throw RetryMark(new IOException(request.Module+" CEP 认领状态不明，且无法原子撤回请求，本次不会自动重试。",blocked),false,true,"withdraw-failed");
+        }
+    }
+    // 尚无完整响应时返回 null。扩展以改名方式写出响应，内容不完整即为错误；JSX 直接写文件，可能只写了一半。
+    static Map ReadReply(HostRequest request){
+        if(!File.Exists(request.Output)||File.Exists(request.Stem+".running"))return null;
+        if(!request.Script)request.MarkClaimed();
+        string raw;
+        try{raw=File.ReadAllText(request.Output).TrimStart('\ufeff').Trim();}
+        catch(IOException){return null;}
+        if(!raw.EndsWith("}")){
+            if(request.Script)return null;
+            throw new IOException(request.Module+": "+raw.Substring(0,Math.Min(raw.Length,160)));
+        }
+        Map result;
+        try{result=Json.Parse(raw);}
+        catch(FormatException e){
+            if(request.Script)return null;
+            throw new IOException(request.Module+": "+e.Message);
+        }
+        if(result.ContainsKey("error"))throw RetryMark(new IOException(result["error"].ToString()),true,true,"host-error");
+        return result;
+    }
+    // 写入类命令统一给出 outputs：本次实际写出的文件，供脚本或下一步直接使用。
     static readonly Dictionary<string,string> OutputField=new Dictionary<string,string>{
         {"ps.export","file"},{"ps.psd","file"},{"ae.frame","output"},{"ae.save-as","saved"},
         {"ae.render","rendered"},{"pr.export","output"},{"pr.save","saved"}

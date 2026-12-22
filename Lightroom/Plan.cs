@@ -9,10 +9,10 @@ using System.Text;
 using Map = System.Collections.Generic.Dictionary<string, object>;
 
 // Plan, approve, apply and rollback for catalog edits (develop, auto, preset apply, rate, import). See Approval.cs.
-//   lr develop --ids 1,2 --exposure 0.5 --plan p.json   reads current state, writes the plan
-//   lr approve p.json [--code X]                        a person confirms in a terminal, or --code records their approval given in chat
-//   lr apply p.json [--apply]                           preview; with --apply: drift check, snapshots, write, verify, receipt
-//   lr rollback p.json [--apply]                        preview; with --apply: restores the state recorded in the plan
+//   adobe lr develop --ids 1,2 --exposure 0.5 --plan p.json   reads current state, writes the plan
+//   adobe lr approve p.json [--code X]                        a person confirms in a terminal, or --code records their approval given in chat
+//   adobe lr apply p.json [--apply]                           preview; with --apply: drift check, snapshots, write, verify, receipt
+//   adobe lr rollback p.json [--apply]                        preview; with --apply: restores the state recorded in the plan
 internal static partial class Plans {
     internal const string DirectApplyVariable="LR_DIRECT_APPLY";
     internal static readonly string[] Plannable={"develop","auto","preset apply","rate","import"};
@@ -22,7 +22,7 @@ internal static partial class Plans {
 
     static void Check(bool ok,string message){if(!ok)throw new ArgumentException(message);}
     internal static string GateMessage{get{
-        return "非交互调用方执行写入需要已批准的计划：把 --apply 换成 --plan 文件.json，由你本人在终端运行 lr approve 文件.json，再运行 lr apply 文件.json。（可信脚本可设 "+DirectApplyVariable+"=1 跳过。）";
+        return "非交互调用方执行写入需要已批准的计划：把 --apply 换成 --plan 文件.json，由你本人在终端运行 adobe lr approve 文件.json，再运行 adobe lr apply 文件.json。（可信脚本可设 "+DirectApplyVariable+"=1 跳过。）";
     }}
     static string Id(object v){return Convert.ToString(v,CultureInfo.InvariantCulture);}
     static string Sha(string text){
@@ -151,7 +151,7 @@ internal static partial class Plans {
         string path=Path.GetFullPath(file);
         string digest=Approval.WritePlan(path,Json.Encode(doc));
         Console.WriteLine(Json.Encode(new {plan=path,sha256=digest,code=digest.Substring(0,Approval.CodeLength),status="pending",
-            op,mode=Json.Get(doc,"mode"),count=ids.Count,parameters,next="由你本人运行: lr approve \""+path+"\" ；之后: lr apply \""+path+"\" --apply"}));
+            op,mode=Json.Get(doc,"mode"),count=ids.Count,parameters,next="由你本人运行: adobe lr approve \""+path+"\" ；之后: adobe lr apply \""+path+"\" --apply"}));
         return 0;
     }
 
@@ -189,7 +189,7 @@ internal static partial class Plans {
         if(op=="auto")s.AppendLine("自动调整  "+(true.Equals(Json.Get(p,"tone"))?"色调 ":"")+(true.Equals(Json.Get(p,"white_balance"))?"白平衡":""));
         if(op=="preset apply")s.AppendLine("预设      "+(Json.Get(p,"preset_uuid")??((Json.Get(p,"preset_folder")!=null?p["preset_folder"]+" / ":"")+p["preset_name"]))+"（预设包含的参数全部覆盖）");
         if(op=="rate")s.AppendLine("设为      "+(p.ContainsKey("rating")?"★"+p["rating"]+" ":"")+(p.ContainsKey("flag")?"旗标 "+p["flag"]:""));
-        s.AppendLine("执行前每张自动保存快照或记录原值，可用 lr rollback 恢复。");
+        s.AppendLine("执行前每张自动保存快照或记录原值，可用 adobe lr rollback 恢复。");
         foreach(var it in items.Take(Shown)){
             var before=Json.Get(it,"before") as Map??new Map();
             string change;
@@ -283,8 +283,8 @@ internal static partial class Plans {
             Approval.WriteReceipt(path,Json.Encode(receipt));
             Console.WriteLine(Json.Encode(new Map{{"success",code==0},{"plan",path},{"status",receipt["status"]},{"count",ids.Count},
                 {"completed",completed.Count},{"verified",receipt["verified"]},{"mismatches",Json.Get(receipt,"mismatches")},
-                {"error",Json.Get(receipt,"error")},{"ids",String.Join(",",ids)},{"rollback","lr rollback \""+path+"\" --apply"}}));
-            if(code!=0)Cli.Fail("执行未完全成功，回执见 "+path+Approval.AppliedSuffix+"。可用 lr rollback 恢复。");
+                {"error",Json.Get(receipt,"error")},{"ids",String.Join(",",ids)},{"rollback","adobe lr rollback \""+path+"\" --apply"}}));
+            if(code!=0)Cli.Fail("执行未完全成功，回执见 "+path+Approval.AppliedSuffix+"。可用 adobe lr rollback 恢复。");
             return code;
         }
     }
@@ -348,14 +348,14 @@ internal static partial class Plans {
         Console.WriteLine(Json.Encode(new Map{{"preview",true},{"action",verb},{"plan",path},{"op",plan["op"]},{"status",status},
             {"ready",ready},{"count",ids.Count},{"ids",String.Join(",",ids)},{"expires",plan["expires"]}}));
         if(!ready)Cli.Fail(verb=="apply"
-            ?(status=="pending"?"计划尚未批准：由你本人在终端运行 lr approve \""+path+"\"。":"计划状态为 "+status+"，不能执行。")
+            ?(status=="pending"?"计划尚未批准：由你本人在终端运行 adobe lr approve \""+path+"\"。":"计划状态为 "+status+"，不能执行。")
             :"计划状态为 "+status+"，只有已执行的计划可以回滚。");
         return ready?0:2;
     }
 
     internal static int Run(string[] argv){
         string verb=argv[0];
-        Check(argv.Length>=2,"用法: lr approve 计划.json [--code 摘要前6位] | lr apply|rollback 计划.json [--apply]");
+        Check(argv.Length>=2,"用法: adobe lr approve 计划.json [--code 摘要前6位] | adobe lr apply|rollback 计划.json [--apply]");
         string file=argv[1];
         bool force=false,apply=false,timed=false;int seconds=600;string code=null;
         for(int i=2;i<argv.Length;i++){

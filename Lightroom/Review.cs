@@ -51,7 +51,7 @@ internal static partial class Cli {
         }
         bool complete=scores.Count==ids.Count&&true.Equals(groups["complete"])&&!NonEmpty(groups["unprocessed"]);
         // 选片建议：每组相似照片里预览最清晰的一张，加上不属于任何组的照片；按输入顺序，读不出预览的照片不入选。
-        // pickIds 为逗号分隔，可直接交给 lr rate/develop --ids。只是建议，不写入目录。
+        // pickIds 为逗号分隔，可直接交给 adobe lr rate/develop --ids。只是建议，不写入目录。
         // 低于清晰度下限的照片不入选，并在 rejected 里列出，不会悄悄消失。
         var suggested=ids.Where(k=>scores.ContainsKey(k)&&(best.Contains(k)||!grouped.Contains(k))).ToList();
         var picks=suggested.Where(k=>scores[k]>=floor).ToList();

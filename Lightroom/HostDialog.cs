@@ -11,7 +11,7 @@ using System.Text;
 using System.Threading;
 using Map=System.Collections.Generic.Dictionary<string,object>;
 
-// 宿主弹窗检测，adobe.exe 与 lr.exe 共用。只看窗口状态并截图，从不点击或关闭任何窗口。
+// 宿主弹窗检测，所有宿主共用。只看窗口状态并截图，从不点击或关闭任何窗口。
 // 实测 AE、PR 的“是否保存”与“正在编码”进度窗口结构相同（#32770，主窗口被禁用），文字是自绘的，窗口接口与 UIA 都读不到，
 // 只能靠表现区分：等人点击时画面不变且宿主几乎不占 CPU（实测 0.04 核），进度窗口可能好几秒不动，但宿主在忙（导出 5 核以上）。
 // 报错附截图，读不到的文字由看图的人或 AI 判断。
