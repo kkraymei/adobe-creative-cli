@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Collections;
 using System.Diagnostics;
 
 partial class Adobe {
@@ -24,6 +25,8 @@ Sony Imaging Edge Edit
   var info=new ProcessStartInfo(exe,String.Join(" ",av.Select(Quote))){
    UseShellExecute=false,RedirectStandardOutput=true,RedirectStandardError=true,
    StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8,CreateNoWindow=true};
+  // The catalog lists every iedt command as headless, so this must not depend on the caller. Run iedt.exe directly to watch Edit.
+  info.EnvironmentVariables["IEDT_SILENT"]="1";
   using(var child=Process.Start(info)){
    var stdout=child.StandardOutput.ReadToEndAsync();
    var stderr=child.StandardError.ReadToEndAsync();
@@ -34,12 +37,23 @@ Sony Imaging Edge Edit
    string data=stdout.Result.Trim();
    if(child.ExitCode!=0){
     string message=data.Length>0?data:stderr.Result.Trim();
-    try{var detail=Json.Parse(data) as System.Collections.Generic.Dictionary<string,object>;if(detail!=null&&detail.ContainsKey("error"))message=Field(detail,"error");}catch(FormatException){}
-    Need(false,message.Length>0?message:"IEDT exited with code "+child.ExitCode);
+    System.Collections.Generic.Dictionary<string,object> detail=null;
+    try{detail=Json.Parse(data) as System.Collections.Generic.Dictionary<string,object>;}catch(FormatException){}
+    if(detail!=null&&detail.ContainsKey("error"))message=Field(detail,"error");
+    if(message.Length==0)message="IEDT exited with code "+child.ExitCode;
+    if(detail==null||!true.Equals(Json.Get(detail,"partial")))throw new ArgumentException(message);
+    // iedt marks every failed batch partial. Only one that finished some photos is (exit 3, see CLI-CONTRACT.md).
+    if(av.Contains("--apply")&&ListCount(detail,"outputs")>0)return detail;
+    // Photos were tried and none finished: a run error. Otherwise refused before any was developed.
+    var error=av.Contains("--apply")&&ListCount(detail,"failed")>0?new InvalidOperationException(message):(Exception)new ArgumentException(message);
+    foreach(var key in new[]{"error","partial","outputs","preview"})detail.Remove(key);
+    error.Data[ErrorDetailKey]=detail;
+    throw error;
    }
    return Json.Parse(data);
   }
  }
+ static int ListCount(System.Collections.Generic.Dictionary<string,object> map,string key){var list=Json.Get(map,key) as IList;return list==null?0:list.Count;}
 }
 
 

@@ -47,7 +47,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
     static int ConfiguredHostRetries=HostDefaultRetries,ConfiguredHostRetryDelayMs=HostDefaultRetryDelayMs;
     const string RetryableKey="AdobeCLI.Retryable",RetryDeliveredKey="AdobeCLI.Delivered",RetryReasonKey="AdobeCLI.RetryReason";
     const string RetryAttemptsKey="AdobeCLI.Attempts",RetryExhaustedKey="AdobeCLI.RetryExhausted",RetryStagingKey="AdobeCLI.Staging";
-    const string RetryDialogsKey="AdobeCLI.DialogsDismissed";
+    const string RetryDialogsKey="AdobeCLI.DialogsDismissed",ErrorDetailKey="AdobeCLI.Detail";
     static int PsExportDialogsDismissed=0;
     // 宿主路径统一经 CcCatalog 发现，避免升级年份后仍指向旧安装目录。
     static string InstalledApp(string id){
@@ -763,6 +763,8 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
             if(e.Data!=null&&e.Data.Contains(AeRenderLogKey))error["log"]=e.Data[AeRenderLogKey];
             if(e.Data!=null&&e.Data.Contains(DialogsKey))error["dialogs"]=e.Data[DialogsKey];
             if(e.Data!=null&&e.Data.Contains(RetryDialogsKey))error["dialogsDismissed"]=e.Data[RetryDialogsKey];
+            var detail=e.Data==null?null:e.Data[ErrorDetailKey] as Map;
+            if(detail!=null)foreach(var kv in detail)if(!error.ContainsKey(kv.Key))error[kv.Key]=kv.Value;
             string stage=ErrorStage(e);
             if(stage!=null)error["stage"]=stage;
             if(e.Data!=null&&e.Data.Contains(InteractionKey)){error["interaction"]=e.Data[InteractionKey];error["maxInteraction"]=e.Data[MaxInteractionKey];}
