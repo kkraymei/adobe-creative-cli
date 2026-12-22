@@ -55,9 +55,12 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         public readonly bool Extra;
         public readonly CommandFlow Flow;
         public readonly string Backend;
-        public CommandDef(string args,bool extra,CommandFlow flow,string backend=null){Args=args;Extra=extra;Flow=flow;Backend=backend;}
+        // false：只读本地文件，不发宿主请求，不占应用锁（me wait 可等一小时，期间其他 me 命令要能用）。
+        // 不能由 Flow==Offline 推出：acr write 会写文件，ai artboards 会连 COM。
+        public readonly bool Locks;
+        public CommandDef(string args,bool extra,CommandFlow flow,string backend,bool locks){Args=args;Extra=extra;Flow=flow;Backend=backend;Locks=locks;}
     }
-    static CommandDef Def(string args,bool extra,CommandFlow flow,string backend=null){return new CommandDef(args,extra,flow,backend);}
+    static CommandDef Def(string args,bool extra,CommandFlow flow,string backend=null,bool locks=true){return new CommandDef(args,extra,flow,backend,locks);}
     static Dictionary<string,CommandDef> BuildCommandMap(){
         var commands=new Dictionary<string,CommandDef>(StringComparer.Ordinal);
         Action<string,CommandDef> add=delegate(string key,CommandDef def){
@@ -72,10 +75,10 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         add("ae.save-as",Def("n",true,CommandFlow.Host));add("ae.jobs",Def("?",true,CommandFlow.Host));add("ae.render",Def("n",true,CommandFlow.Host));
         // aerender 冷启动独立引擎：预览离线，执行前只核对 AE 安装，不等待 CEP 心跳。
         add("ae.aerender",Def(null,false,CommandFlow.PreviewOrInstalled,"native"));
-        add("me.status",Def("?",true,CommandFlow.Host));add("me.formats",Def("?",true,CommandFlow.Host));add("me.presets",Def("?",true,CommandFlow.Offline));
+        add("me.status",Def("?",true,CommandFlow.Host));add("me.formats",Def("?",true,CommandFlow.Host));add("me.presets",Def("?",true,CommandFlow.Offline,locks:false));
         add("me.enqueue",Def("pen",true,CommandFlow.Host));add("me.start",Def("s",true,CommandFlow.Host));
         // 只看文件：等 ME 写完并核验结构，不连接任何宿主。
-        add("me.wait",Def(null,true,CommandFlow.Offline));
+        add("me.wait",Def(null,true,CommandFlow.Offline,locks:false));
 
         // Premiere Pro：Extra 命令检查参数；原生命令由 Execute/PrImport 校验。
         add("pr.create",Def("sp",true,CommandFlow.Host));add("pr.activate",Def("s",true,CommandFlow.Host));add("pr.append",Def("p",true,CommandFlow.Host));
@@ -86,7 +89,7 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         add("pr.import-ae",Def("ps",true,CommandFlow.Host));// AE 合成以 Dynamic Link 导入（AE-05 实测）
         add("pr.export",Def("ne",true,CommandFlow.Host));add("pr.encode",Def("ne",true,CommandFlow.Host));add("pr.save",Def("",true,CommandFlow.Host));add("pr.fade",Def("tid",true,CommandFlow.Host));
         add("pr.status",Def(null,false,CommandFlow.Host));add("pr.sequences",Def(null,false,CommandFlow.Host));add("pr.bins",Def(null,false,CommandFlow.Host));
-        add("pr.timeline",Def(null,false,CommandFlow.Host));add("pr.inspect",Def(null,false,CommandFlow.Offline));add("pr.import",Def(null,false,CommandFlow.Host));add("pr.marker",Def(null,false,CommandFlow.Host));
+        add("pr.timeline",Def(null,false,CommandFlow.Host));add("pr.inspect",Def(null,false,CommandFlow.Offline,locks:false));add("pr.import",Def(null,false,CommandFlow.Host));add("pr.marker",Def(null,false,CommandFlow.Host));
 
         // Photoshop：动作、智能对象等走 Extra；基础读写走 Execute。
         add("ps.select",Def("zzzz",true,CommandFlow.Host));add("ps.subject",Def("",true,CommandFlow.Host));add("ps.mask",Def("",true,CommandFlow.Host));
@@ -98,14 +101,14 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
 
         // Bridge：status/scan 可离线；open 预览离线，执行前核对安装；其余查询依赖运行中的 Bridge。
         add("br.status",Def("?",true,CommandFlow.HostOptional));add("br.selected",Def("?",true,CommandFlow.Host));
-        add("br.open",Def("r",true,CommandFlow.PreviewOrInstalled,"native"));add("br.scan",Def("?r",true,CommandFlow.Offline));
+        add("br.open",Def("r",true,CommandFlow.PreviewOrInstalled,"native"));add("br.scan",Def("?r",true,CommandFlow.Offline,locks:false));
 
         // PDF：旧 status/info/extract 由 Extra 执行；新增的本地 PDF 操作由 PdfPlus 执行。
         add("pdf.status",Def("?",true,CommandFlow.Offline));add("pdf.info",Def("?p",true,CommandFlow.Installed));add("pdf.extract",Def("piin",true,CommandFlow.Installed));
         foreach(var op in new[]{"merge","split","delete","rotate","reorder","insert","replace","metadata"})add("pdf."+op,Def(null,false,CommandFlow.PreviewOrInstalled));
 
         // Audition：formats 离线；status 在 AU 未运行时本地回答；其他写入预览离线、执行前等待 AU。
-        add("au.status",Def(null,false,CommandFlow.HostOptional));add("au.documents",Def(null,false,CommandFlow.Host));add("au.formats",Def(null,false,CommandFlow.Offline));
+        add("au.status",Def(null,false,CommandFlow.HostOptional));add("au.documents",Def(null,false,CommandFlow.Host));add("au.formats",Def(null,false,CommandFlow.Offline,locks:false));
         foreach(var op in new[]{"open","save","save-as","export","close","play","pause","stop"})add("au."+op,Def(null,false,CommandFlow.PreviewOrHost));
 
         add("ai.artboards",Def(null,false,CommandFlow.Offline));
