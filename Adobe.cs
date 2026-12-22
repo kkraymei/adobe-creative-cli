@@ -757,7 +757,9 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
             }
             // aerender 用独立引擎，不经过 AE 的 CEP 通道；单独加锁，长时间渲染不阻塞 ae status 等查询。
             string lockName=app=="ae"&&forward[0]=="aerender"?"aerender":app;
-            using(var mutex=AppLock(lockName)){
+            CommandDef def;
+            bool locks=!CommandMap.TryGetValue(app+"."+forward[0],out def)||def.Locks;
+            using(var mutex=locks?AppLock(lockName):null){
                 var av=forward.ToArray();
                 var result=Dispatch(app,av);
                 // 执行类命令附上完成凭证；产物核验失败时以 3 报告，结果照常输出。
