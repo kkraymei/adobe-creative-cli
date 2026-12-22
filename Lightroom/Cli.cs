@@ -335,6 +335,8 @@ internal static partial class Cli {
             }
         } catch(ArgumentException e) {
             Console.Error.WriteLine(e.Message); return 2;
+        } catch(HostDialogException e) {
+            Console.Error.WriteLine(e.Message); return 1;
         } catch(Exception e) {
             Console.Error.WriteLine(e.GetBaseException().Message+" 请确认 Lightroom Classic 已打开目录，增效工具管理器中 LRCCli 2 已启动。");
             return 1;

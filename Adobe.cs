@@ -260,6 +260,20 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
     }
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     static extern bool IsWindowEnabled(IntPtr hwnd);
+    static string HostProcess(string module){return module=="ps"?"Photoshop":module=="br"?"Adobe Bridge":module=="ae"?"AfterFX":module=="au"?"Adobe Audition":module=="me"?"Adobe Media Encoder":"Adobe Premiere Pro";}
+    const string DialogsKey="AdobeCLI.Dialogs";
+    static HostDialog Dialog(string module){
+        string process=HostProcess(module);
+        return new HostDialog(process,process=="AfterFX"?"After Effects":process.Replace("Adobe ",""),Root);
+    }
+    // 弹窗不会自己消失，因此一律不自动重试；delivered 说明命令是否已经交给宿主。
+    static HostDialogException DialogError(HostDialogException e){
+        RetryMark(e,false,e.Delivered,"host-dialog");e.Data[DialogsKey]=e.Dialogs.ToArray();
+        return e;
+    }
+    static void DialogGate(string module){
+        try{Dialog(module).Gate();}catch(HostDialogException e){throw DialogError(e);}
+    }
     static bool BridgeBlocked(){
         foreach(var p in Process.GetProcessesByName("Adobe Bridge")){
             using(p){
@@ -308,6 +322,8 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         }
     }
     static Map CallOnce(bool ps,string action,string value="",string doc="",int width=0,string project="",string seq="",string module="pr",string[] args=null,int claimLimit=0){
+        // 宿主已有弹窗时不发送：命令会卡在宿主里，直到有人处理。claimLimit 只用于 MeRunning，由调用方自己检查。
+        if(claimLimit==0)DialogGate(ps?"ps":module);
         if(ps&&UseUxpBackend){
             if(Environment.GetEnvironmentVariable("ADOBE_FLOW_CHILD")=="1"){
                 if(!true.Equals(CcState(FlowReadyFindApp("ps"))["uxpReady"]))
@@ -363,6 +379,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         // 查找进程约 20 ms，只在请求 1.5 秒内未被扩展认领时检查一次，正常请求不再付这笔开销。
         bool checkedProcess=script;
         long nextDialogCheck=0,nextBeatCheck=2000;
+        var dialog=claimLimit==0?Dialog(module):null;
         try{
             var nextBridgeCheck=3000L;
             while(clock.Elapsed.TotalSeconds<(action=="batch"?3600:action=="render"||action=="export"?1800:action=="action"?600:(action=="import"?600:(action=="open"||action=="subject"||action=="save-as"||action=="psd"||action=="encode")?120:action=="assemble"||action=="import-xml"||action=="import-ae"?600:claimSeconds+2))){
@@ -372,11 +389,17 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
                 }
                 if(!checkedProcess&&clock.ElapsedMilliseconds>1500&&File.Exists(input)){
                     checkedProcess=true;
-                    Need(Process.GetProcessesByName(module=="ps"?"Photoshop":module=="br"?"Adobe Bridge":module=="ae"?"AfterFX":module=="au"?"Adobe Audition":module=="me"?"Adobe Media Encoder":"Adobe Premiere Pro").Length>0,"请先打开 "+module+"。");
+                    Need(Process.GetProcessesByName(HostProcess(module)).Length>0,"请先打开 "+module+"。");
                 }
                 if(module=="br" && clock.ElapsedMilliseconds>=nextBridgeCheck && File.Exists(input)){
                     nextBridgeCheck=clock.ElapsedMilliseconds+2000;
                     if(BridgeBlocked())throw new InvalidOperationException("Bridge 主窗口已禁用，请检查并处理启动脚本提示或其他模态对话框，再重试。");
+                }
+                // 发送后才出现的弹窗：只读查询很快报告；写入类操作可能是正常的进度窗口，画面静止才报告。
+                // 弹窗不影响扩展认领，未认领的请求由 finally 撤回；撤回失败说明刚被认领，按已送达报告。
+                if(dialog!=null&&clock.ElapsedMilliseconds>1000&&!File.Exists(output)){
+                    try{dialog.Watch(clock.ElapsedMilliseconds,!RetryReadOnly(action),script||!File.Exists(input));}
+                    catch(HostDialogException e){throw DialogError(e);}
                 }
                 // 等待认领期间扩展停跳（或宿主启动后始终没加载扩展）：原子撤回请求后立即失败，不等满认领超时。
                 if(!script && ownsInput && clock.ElapsedMilliseconds>=nextBeatCheck){
@@ -433,6 +456,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
                 Thread.Sleep(15);
             }
             bool claimed=!script&&(claimDetected||!File.Exists(input));
+            if(dialog!=null)try{dialog.AtTimeout(script||claimed);}catch(HostDialogException e){throw DialogError(e);}
             throw RetryMark(new TimeoutException(ps?"Photoshop 未回复，请检查对话框。":"应用未回复，请检查弹窗或在扩展菜单打开 Adobe CLI。"),false,claimed,"delivery-timeout");
         } finally {
             if(ownsInput){
@@ -707,6 +731,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
             if(RetryFlag(e,RetryExhaustedKey))error["retriesExhausted"]=true;
             if(e.Data!=null&&e.Data.Contains(RetryStagingKey))error["staging"]=e.Data[RetryStagingKey];
             if(e.Data!=null&&e.Data.Contains(AeRenderLogKey))error["log"]=e.Data[AeRenderLogKey];
+            if(e.Data!=null&&e.Data.Contains(DialogsKey))error["dialogs"]=e.Data[DialogsKey];
             if(e.Data!=null&&e.Data.Contains(RetryDialogsKey))error["dialogsDismissed"]=e.Data[RetryDialogsKey];
             string stage=ErrorStage(e);
             if(stage!=null)error["stage"]=stage;

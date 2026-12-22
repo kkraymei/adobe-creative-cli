@@ -147,6 +147,7 @@ internal static partial class Plans {
         foreach(var g in files.GroupBy(f=>Path.GetDirectoryName(f),StringComparer.OrdinalIgnoreCase)){
             Map r;
             try{r=lr.Call("resolve_photo_ids",new Map{{"file_names",g.Select(Path.GetFileName).ToList()},{"folder_path",g.Key}},catalog);}
+            catch(HostDialogException){throw;} // 弹窗文字里可能也有“文件夹”，不能当成没找到
             catch(Exception e){
                 if(e.Message.IndexOf("folder",StringComparison.OrdinalIgnoreCase)>=0||e.Message.IndexOf("文件夹",StringComparison.Ordinal)>=0)continue;
                 throw;

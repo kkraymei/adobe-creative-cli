@@ -52,6 +52,9 @@ internal sealed class Bridge:IDisposable {
                 throw new IOException("LRCLI_EXPECT_CATALOG 与当前目录不符。");
             catalog=expected;
         }
+        // LrC 有弹窗时增效工具不响应（启动时找不到目录也属于这种情况，此时插件还没加载），先报告弹窗。
+        var dialog=new HostDialog("Lightroom","Lightroom Classic",Root);
+        if(Directory.Exists(Root))dialog.Gate();
         Open();
         var id=Guid.NewGuid().ToString("N");
         request["id"]=id;
@@ -82,9 +85,11 @@ internal sealed class Bridge:IDisposable {
                     }
                     return Json.Get(msg,"result");
                 }
+                if(clock.ElapsedMilliseconds>1000&&!File.Exists(reply))dialog.Watch(clock.ElapsedMilliseconds,!File.Exists(pending),!File.Exists(pending));
                 if(clock.Elapsed.TotalSeconds>11 && File.Exists(pending))break;
                 Thread.Sleep(fineTimer?1:8);
             }
+            dialog.AtTimeout(!File.Exists(pending));
             throw new TimeoutException("No reply. Verify current operation in Lightroom before retrying.");
         } finally { if(File.Exists(pending))File.Delete(pending); }
     }

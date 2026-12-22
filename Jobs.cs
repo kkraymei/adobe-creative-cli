@@ -171,6 +171,7 @@ partial class Adobe {
         Need(Directory.Exists(Path.GetDirectoryName(file)),"输出目录不存在："+Path.GetDirectoryName(file));
         var clock=Stopwatch.StartNew();
         long size=-1;DateTime stamp=DateTime.MinValue;long stableSince=-1,meAbsentSince=-1;string lastError=null;
+        var dialog=Dialog("me");
         while(true){
             long now=clock.ElapsedMilliseconds;
             var info=new FileInfo(file);
@@ -188,6 +189,10 @@ partial class Adobe {
                         stableSince=now;   // 结构还不完整：可能 ME 还要补写文件尾，继续等。
                     }
                 }else{size=info.Length;stamp=info.LastWriteTimeUtc;stableSince=-1;}
+            }
+            // 文件还在增长说明编码没被挡住，不看弹窗。
+            if(!info.Exists||stableSince>=0){
+                try{dialog.Watch(now,true,true);}catch(HostDialogException e){throw DialogError(e);}
             }
             bool meRunning=Process.GetProcessesByName("Adobe Media Encoder").Length>0;
             if(meRunning)meAbsentSince=-1;else if(meAbsentSince<0)meAbsentSince=now;
@@ -223,7 +228,9 @@ partial class Adobe {
         long idleSince=-1;string state=null;
         string job=Field(result,"jobId");
         string hint="任务（jobId "+job+"）已交给 Media Encoder，但 ME 没有开始编码 "+target+"。常见原因是 ME 拒收了该预设（本机 HEVC「Match Source - High Bitrate」会被静默丢弃），可换 H.264 预设重试；也可在 ME 队列里查看。";
+        var dialog=Dialog("me");
         while(true){
+            try{dialog.Watch(clock.ElapsedMilliseconds,true,true);}catch(HostDialogException e){throw DialogError(e);}
             if(File.Exists(target)){
                 result["started"]=true;result["confirm"]="output-appeared";
                 result["confirmSeconds"]=Math.Round(clock.Elapsed.TotalSeconds,1);
