@@ -25,30 +25,19 @@ partial class Adobe {
 
     static int Flow(string[] argv){
         string planPath=null;bool apply=false,resume=false,restart=false;
-        bool check=false,hasWait=false,hasRetries=false,hasRetryDelay=false;
+        bool check=false,hasWait=false;
         int waitMs=20000;
-        int retries=HostDefaultRetries,retryDelayMs=HostDefaultRetryDelayMs;
+        var retry=new RetryOptions();
         var sets=new List<KeyValuePair<string,string>>();
         for(int i=0;i<argv.Length;i++){
             string a=argv[i];
             if(a=="--apply")apply=true;
             else if(a=="--check")check=true;
             else if(a=="--wait-ms"){
-                Need(!hasWait&&++i<argv.Length&&Int32.TryParse(argv[i],out waitMs)&&waitMs>=0&&waitMs<=60000,FlowUsage);
+                Need(!hasWait&&++i<argv.Length&&IntIn(argv[i],0,60000,out waitMs),FlowUsage);
                 hasWait=true;
             }
-            else if(a=="--retries"||a.StartsWith("--retries=",StringComparison.Ordinal)){
-                string value=null;
-                if(a=="--retries"){if(++i<argv.Length)value=argv[i];}else value=a.Substring("--retries=".Length);
-                Need(!hasRetries&&value!=null&&Int32.TryParse(value,out retries)&&retries>=0&&retries<=HostMaxRetries,FlowUsage);
-                hasRetries=true;
-            }
-            else if(a=="--retry-delay-ms"||a.StartsWith("--retry-delay-ms=",StringComparison.Ordinal)){
-                string value=null;
-                if(a=="--retry-delay-ms"){if(++i<argv.Length)value=argv[i];}else value=a.Substring("--retry-delay-ms=".Length);
-                Need(!hasRetryDelay&&value!=null&&Int32.TryParse(value,out retryDelayMs)&&retryDelayMs>=0&&retryDelayMs<=HostMaxRetryDelayMs,FlowUsage);
-                hasRetryDelay=true;
-            }
+            else if(retry.Take(argv,ref i,FlowUsage)){}
             else if(a=="--resume")resume=true;
             else if(a=="--restart")restart=true;
             else if(a=="--set"){
@@ -57,6 +46,7 @@ partial class Adobe {
                 sets.Add(new KeyValuePair<string,string>(kv.Substring(0,eq),kv.Substring(eq+1)));
             }else{Need(!a.StartsWith("--")&&planPath==null,FlowUsage);planPath=a;}
         }
+        int retries=retry.Retries,retryDelayMs=retry.DelayMs;
         Need(planPath!=null,FlowUsage);
         Need(!check||!apply,FlowUsage);
         Need(!(resume&&restart),"--resume 和 --restart 只能选一个。");
@@ -227,7 +217,7 @@ partial class Adobe {
             }
             Need(FlowApps.Contains(args[0]),"步骤 "+id+" 的应用必须是 "+String.Join("、",FlowApps)+" 之一。");
             Need(!args.Contains("--apply"),"步骤 "+id+" 不要写 --apply，由 adobe flow --apply 统一控制。");
-            Need(!args.Any(a=>a=="--retries"||a.StartsWith("--retries=",StringComparison.Ordinal)||a=="--retry-delay-ms"||a.StartsWith("--retry-delay-ms=",StringComparison.Ordinal)),"步骤 "+id+" 不要写重试参数，请用 adobe flow --retries 和 --retry-delay-ms 统一控制。");
+            Need(!args.Any(RetryOptions.Hit),"步骤 "+id+" 不要写重试参数，请用 adobe flow --retries 和 --retry-delay-ms 统一控制。");
             Need(!args.Contains("--async"),"步骤 "+id+" 不能使用 --async，Flow 需要每步的结果。");
             Need(!args.Any(a=>a=="-"),"步骤 "+id+" 不能从管道读取，请用 ${步骤.outputs} 引用前一步。");
             foreach(var a in args)foreach(Match r in FlowRef.Matches(a)){
@@ -250,8 +240,7 @@ partial class Adobe {
     static Interaction FlowStepInteraction(List<string> run,bool apply,bool dynamic){
         var rest=new List<string>();
         for(int i=1;i<run.Count;i++){
-            if(run[i]=="--backend"){i++;continue;}
-            if(run[i].StartsWith("--backend=",StringComparison.Ordinal))continue;
+            if(OptionHit(run[i],"--backend")){OptionValue(run,ref i,"--backend");continue;}
             rest.Add(run[i]);
         }
         return CommandInteraction(run[0],rest,apply,dynamic);

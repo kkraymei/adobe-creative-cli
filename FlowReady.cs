@@ -16,16 +16,8 @@ partial class Adobe {
         var cmd=new List<string>();
         for(int i=1;i<args.Count;i++){
             string a=args[i]??"";
-            if(app=="ps"&&(a=="--backend"||a.StartsWith("--backend=",StringComparison.Ordinal))){
-                string mode;
-                if(a=="--backend"){
-                    Need(i+1<args.Count,"--backend 需要 cep 或 uxp。");
-                    mode=args[++i]??"";
-                }else mode=a.Substring("--backend=".Length);
-                mode=mode.ToLowerInvariant();
-                Need(mode=="cep"||mode=="uxp","--backend 只支持 cep 或 uxp。");
-                backend=mode;
-            }else cmd.Add(a);
+            if(app=="ps"&&OptionHit(a,"--backend"))backend=BackendOption(args,ref i);
+            else cmd.Add(a);
         }
 
         string op=cmd.Count>0?cmd[0].ToLowerInvariant():"";

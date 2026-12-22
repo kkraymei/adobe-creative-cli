@@ -196,19 +196,28 @@ partial class Adobe {
         }finally{if(File.Exists(temp))File.Delete(temp);}
     }
 
-    static object PdfPlusMerge(List<string> a,bool apply){
-        const string usage="用法：merge <输出.pdf> <输入1.pdf> <输入2.pdf>... [--files 清单|-]";
-        var pos=new List<string>();string listSpec=null;
+    // 各操作共用：取出只能出现一次、必须带值的选项，其余为位置参数。options 为“选项名, 值的说明”成对列出。
+    static List<string> PdfPlusOptions(List<string> a,string op,string usage,out Dictionary<string,string> values,params string[] options){
+        var pos=new List<string>();values=new Dictionary<string,string>(StringComparer.Ordinal);
         for(int i=0;i<a.Count;i++){
-            string v=a[i];
-            if(v=="--files"){
-                Need(listSpec==null&&i+1<a.Count,"merge 的 --files 只能指定一次。");
-                listSpec=a[++i];
+            string v=a[i];int k=Array.IndexOf(options,v);
+            if(k>=0&&k%2==0){
+                Need(!values.ContainsKey(v)&&i+1<a.Count,op+" 的 "+v+" 只能指定一次"+(options[k+1]==""?"":"且需要"+options[k+1])+"。");
+                values.Add(v,a[++i]);
             }else{
                 Need(!v.StartsWith("--"),"未知选项 "+v+"。\r\n"+usage);
                 pos.Add(v);
             }
         }
+        return pos;
+    }
+    static string PdfPlusValue(Dictionary<string,string> values,string name){string v;return values.TryGetValue(name,out v)?v:null;}
+
+    static object PdfPlusMerge(List<string> a,bool apply){
+        const string usage="用法：merge <输出.pdf> <输入1.pdf> <输入2.pdf>... [--files 清单|-]";
+        Dictionary<string,string> o;
+        var pos=PdfPlusOptions(a,"merge",usage,out o,"--files","");
+        string listSpec=PdfPlusValue(o,"--files");
         Need(pos.Count>=1,"合并需要输出路径。\r\n"+usage);
         var inputs=new List<string>();
         for(int i=1;i<pos.Count;i++)inputs.Add(PdfPlusInput(pos[i],"输入"));
@@ -314,17 +323,9 @@ partial class Adobe {
 
     static object PdfPlusDelete(List<string> a,bool apply){
         const string usage="用法：delete <输入.pdf> <输出.pdf> --pages 范围";
-        var pos=new List<string>();string pagesText=null;
-        for(int i=0;i<a.Count;i++){
-            string v=a[i];
-            if(v=="--pages"){
-                Need(pagesText==null&&i+1<a.Count,"delete 的 --pages 只能指定一次且需要范围。");
-                pagesText=a[++i];
-            }else{
-                Need(!v.StartsWith("--"),"未知选项 "+v+"。\r\n"+usage);
-                pos.Add(v);
-            }
-        }
+        Dictionary<string,string> o;
+        var pos=PdfPlusOptions(a,"delete",usage,out o,"--pages","范围");
+        string pagesText=PdfPlusValue(o,"--pages");
         Need(pos.Count==2&&pagesText!=null,usage);
         string input=PdfPlusInput(pos[0],"输入"),output=PdfPlusOutput(pos[1],"输出",new[]{input});
         var ranges=PdfPlusParseRanges(pagesText,"--pages",false,true);
@@ -348,20 +349,9 @@ partial class Adobe {
 
     static object PdfPlusRotate(List<string> a,bool apply){
         const string usage="用法：rotate <输入.pdf> <输出.pdf> --angle 90|180|270 [--pages 范围]";
-        var pos=new List<string>();string angleRaw=null,pagesText=null;
-        for(int i=0;i<a.Count;i++){
-            string v=a[i];
-            if(v=="--angle"){
-                Need(angleRaw==null&&i+1<a.Count,"rotate 的 --angle 只能指定一次且需要角度。");
-                angleRaw=a[++i];
-            }else if(v=="--pages"){
-                Need(pagesText==null&&i+1<a.Count,"rotate 的 --pages 只能指定一次且需要范围。");
-                pagesText=a[++i];
-            }else{
-                Need(!v.StartsWith("--"),"未知选项 "+v+"。\r\n"+usage);
-                pos.Add(v);
-            }
-        }
+        Dictionary<string,string> o;
+        var pos=PdfPlusOptions(a,"rotate",usage,out o,"--angle","角度","--pages","范围");
+        string angleRaw=PdfPlusValue(o,"--angle"),pagesText=PdfPlusValue(o,"--pages");
         Need(pos.Count==2&&angleRaw!=null,usage);
         int angle;
         Need(int.TryParse(angleRaw,NumberStyles.Integer,CultureInfo.InvariantCulture,out angle),"--angle 必须是整数："+angleRaw);
@@ -394,17 +384,9 @@ partial class Adobe {
 
     static object PdfPlusReorder(List<string> a,bool apply){
         const string usage="用法：reorder <输入.pdf> <输出.pdf> --order 3,1-2";
-        var pos=new List<string>();string orderText=null;
-        for(int i=0;i<a.Count;i++){
-            string v=a[i];
-            if(v=="--order"){
-                Need(orderText==null&&i+1<a.Count,"reorder 的 --order 只能指定一次且需要顺序。");
-                orderText=a[++i];
-            }else{
-                Need(!v.StartsWith("--"),"未知选项 "+v+"。\r\n"+usage);
-                pos.Add(v);
-            }
-        }
+        Dictionary<string,string> o;
+        var pos=PdfPlusOptions(a,"reorder",usage,out o,"--order","顺序");
+        string orderText=PdfPlusValue(o,"--order");
         Need(pos.Count==2&&orderText!=null,usage);
         string input=PdfPlusInput(pos[0],"输入"),output=PdfPlusOutput(pos[1],"输出",new[]{input});
         var ranges=PdfPlusParseRanges(orderText,"--order",true,true);
@@ -428,20 +410,9 @@ partial class Adobe {
 
     static object PdfPlusInsert(List<string> a,bool apply){
         const string usage="用法：insert <原文档.pdf> <来源.pdf> <输出.pdf> [--at 位置] [--pages 来源页范围]";
-        var pos=new List<string>();string atRaw=null,pagesText=null;
-        for(int i=0;i<a.Count;i++){
-            string v=a[i];
-            if(v=="--at"){
-                Need(atRaw==null&&i+1<a.Count,"insert 的 --at 只能指定一次且需要位置。");
-                atRaw=a[++i];
-            }else if(v=="--pages"){
-                Need(pagesText==null&&i+1<a.Count,"insert 的 --pages 只能指定一次且需要范围。");
-                pagesText=a[++i];
-            }else{
-                Need(!v.StartsWith("--"),"未知选项 "+v+"。\r\n"+usage);
-                pos.Add(v);
-            }
-        }
+        Dictionary<string,string> o;
+        var pos=PdfPlusOptions(a,"insert",usage,out o,"--at","位置","--pages","范围");
+        string atRaw=PdfPlusValue(o,"--at"),pagesText=PdfPlusValue(o,"--pages");
         Need(pos.Count==3,usage);
         int at=atRaw==null?0:PdfPlusPositive(atRaw,"--at");
         string input=PdfPlusInput(pos[0],"原文档"),source=PdfPlusInput(pos[1],"来源"),output=PdfPlusOutput(pos[2],"输出",new[]{input,source});
@@ -468,19 +439,9 @@ partial class Adobe {
 
     static object PdfPlusReplace(List<string> a,bool apply){
         const string usage="用法：replace <原文档.pdf> <来源.pdf> <输出.pdf> --at 起始页 [--count N] [--source-page 起始页]";
-        var pos=new List<string>();string atRaw=null,countRaw=null,sourceRaw=null;
-        for(int i=0;i<a.Count;i++){
-            string v=a[i];
-            if(v=="--at"){
-                Need(atRaw==null&&i+1<a.Count,"replace 的 --at 只能指定一次且需要起始页。");atRaw=a[++i];
-            }else if(v=="--count"){
-                Need(countRaw==null&&i+1<a.Count,"replace 的 --count 只能指定一次且需要页数。");countRaw=a[++i];
-            }else if(v=="--source-page"){
-                Need(sourceRaw==null&&i+1<a.Count,"replace 的 --source-page 只能指定一次且需要起始页。");sourceRaw=a[++i];
-            }else{
-                Need(!v.StartsWith("--"),"未知选项 "+v+"。\r\n"+usage);pos.Add(v);
-            }
-        }
+        Dictionary<string,string> o;
+        var pos=PdfPlusOptions(a,"replace",usage,out o,"--at","起始页","--count","页数","--source-page","起始页");
+        string atRaw=PdfPlusValue(o,"--at"),countRaw=PdfPlusValue(o,"--count"),sourceRaw=PdfPlusValue(o,"--source-page");
         Need(pos.Count==3&&atRaw!=null,usage);
         int at=PdfPlusPositive(atRaw,"--at");
         int count=countRaw==null?1:PdfPlusPositive(countRaw,"--count");
@@ -504,21 +465,10 @@ partial class Adobe {
 
     static object PdfPlusMetadata(List<string> a,bool apply){
         const string usage="用法：metadata <输入.pdf> <输出.pdf> [--title 文本] [--author 文本] [--subject 文本] [--keywords 文本]";
-        var pos=new List<string>();var fields=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
-        for(int i=0;i<a.Count;i++){
-            string v=a[i];
-            string key=null;
-            if(v=="--title")key="Title";
-            else if(v=="--author")key="Author";
-            else if(v=="--subject")key="Subject";
-            else if(v=="--keywords")key="Keywords";
-            if(key!=null){
-                Need(!fields.ContainsKey(key)&&i+1<a.Count,"metadata 的 "+v+" 只能指定一次且需要文本值。");
-                fields.Add(key,a[++i]);
-            }else{
-                Need(!v.StartsWith("--"),"未知选项 "+v+"。\r\n"+usage);pos.Add(v);
-            }
-        }
+        Dictionary<string,string> o;
+        var pos=PdfPlusOptions(a,"metadata",usage,out o,"--title","文本值","--author","文本值","--subject","文本值","--keywords","文本值");
+        // --title -> Title，即 PDF 信息字典的键名。
+        var fields=o.ToDictionary(p=>Char.ToUpperInvariant(p.Key[2])+p.Key.Substring(3),p=>p.Value,StringComparer.OrdinalIgnoreCase);
         Need(pos.Count==2&&fields.Count>0,usage);
         string input=PdfPlusInput(pos[0],"输入"),output=PdfPlusOutput(pos[1],"输出",new[]{input});
         if(!apply)return new {preview=true,action="metadata",input,output,fields=fields.Keys.ToArray()};

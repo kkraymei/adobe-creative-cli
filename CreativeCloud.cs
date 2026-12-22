@@ -223,15 +223,12 @@ partial class Adobe {
             bool hasTimeout=false;
             for(int i=0;i<rest.Count;i++){
                 string raw=rest[i];
-                if(raw=="--timeout"||raw.StartsWith("--timeout=",StringComparison.Ordinal)){
+                if(OptionHit(raw,"--timeout")){
                     Need(!hasTimeout,"--timeout 只能指定一次。");
                     hasTimeout=true;
-                    string value;
-                    if(raw=="--timeout"){
-                        Need(i+1<rest.Count,"--timeout 需要毫秒数。");
-                        value=rest[++i];
-                    }else value=raw.Substring("--timeout=".Length);
-                    Need(Int32.TryParse(value,out timeoutMs)&&timeoutMs>=0&&timeoutMs<=CcReadyMaxMs,"--timeout 必须为 0 至 "+CcReadyMaxMs+" 毫秒。");
+                    string value=OptionValue(rest,ref i,"--timeout");
+                    Need(value!=null,"--timeout 需要毫秒数。");
+                    Need(IntIn(value,0,CcReadyMaxMs,out timeoutMs),"--timeout 必须为 0 至 "+CcReadyMaxMs+" 毫秒。");
                 }else{
                     Need(!raw.StartsWith("--"),"未知选项 "+raw);
                     string id=raw.Trim().ToLowerInvariant();

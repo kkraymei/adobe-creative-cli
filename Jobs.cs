@@ -371,7 +371,7 @@ partial class Adobe {
         if(op=="run"){Need(argv.Length==2,usage);return JobRun(argv[1]);}
         if(op=="list"){
             int limit=20;
-            if(argv.Length==3&&argv[1]=="--limit")Need(Int32.TryParse(argv[2],out limit)&&limit>=1&&limit<=200,usage);
+            if(argv.Length==3&&argv[1]=="--limit")Need(IntIn(argv[2],1,200,out limit),usage);
             else Need(argv.Length==1,usage);
             var rows=new List<Map>();
             if(Directory.Exists(JobsDir)){
@@ -394,7 +394,7 @@ partial class Adobe {
         }
         if(op=="wait"){
             int timeout=30000;
-            if(argv.Length==4&&argv[2]=="--timeout")Need(Int32.TryParse(argv[3],out timeout)&&timeout>=0&&timeout<=3600000,usage);
+            if(argv.Length==4&&argv[2]=="--timeout")Need(IntIn(argv[3],0,3600000,out timeout),usage);
             else Need(argv.Length==2,usage);
             var clock=Stopwatch.StartNew();
             Map state;

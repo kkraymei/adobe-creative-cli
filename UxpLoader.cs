@@ -36,7 +36,7 @@ partial class Adobe {
         for(int i=1;i<args.Length;i++){
             if(args[i]=="--apply"&&!apply)apply=true;
             else if(args[i]=="--timeout"&&!hasTimeout){
-                Need(++i<args.Length && Int32.TryParse(args[i],out timeout) && timeout>=0 && timeout<=60000,usage);
+                Need(++i<args.Length&&IntIn(args[i],0,60000,out timeout),usage);
                 hasTimeout=true;
             }else throw new ArgumentException(usage);
         }

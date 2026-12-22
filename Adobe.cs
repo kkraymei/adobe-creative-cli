@@ -457,11 +457,8 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
     const int ImportLimit=500;
     static object PrImport(List<string> a,bool apply){
         var files=new List<string>();
-        int k=a.IndexOf("--files");
-        if(k>=0){
-            Need(k+1<a.Count,"adobe pr import 文件... [--files 清单|-]");
-            files.AddRange(ReadFileList(a[k+1]));a.RemoveRange(k,2);
-        }
+        string list=TakeOption(a,"--files","adobe pr import 文件... [--files 清单|-]");
+        if(list!=null)files.AddRange(ReadFileList(list));
         foreach(var f in a){Need(!f.StartsWith("--")&&!String.IsNullOrWhiteSpace(f),"未知选项 "+f);files.Add(Path.GetFullPath(f));}
         files=files.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         Need(files.Count>0,"需要至少一个媒体文件。");
@@ -478,10 +475,8 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
     const int CutLimit=500;
     const string AssembleUsage="adobe pr assemble 新序列名 --cuts 清单.json|- [--apply]";
     static object PrAssemble(List<string> a,bool apply){
-        int k=a.IndexOf("--cuts");
-        Need(k>=0&&k+1<a.Count,AssembleUsage);
-        string spec=a[k+1];a.RemoveRange(k,2);
-        Need(a.Count==1&&!a[0].StartsWith("--")&&!String.IsNullOrWhiteSpace(a[0]),AssembleUsage);
+        string spec=TakeOption(a,"--cuts",AssembleUsage);
+        Need(spec!=null&&a.Count==1&&!a[0].StartsWith("--")&&!String.IsNullOrWhiteSpace(a[0]),AssembleUsage);
         string name=a[0].Trim();
         Need(name.Length<=200,"序列名过长。");
         string text,baseDir;
@@ -584,7 +579,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         if(!ps&&op=="import")return PrImport(a,apply);
         int width=0;
         if(op=="export"&&a.Count==3&&a[1]=="--width"){
-            Need(int.TryParse(a[2],out width)&&width>=1&&width<=30000,"宽度必须为 1 至 30000 像素。");a.RemoveRange(1,2);
+            Need(IntIn(a[2],1,30000,out width),"宽度必须为 1 至 30000 像素。");a.RemoveRange(1,2);
         }
         Need(a.Count==1&&!String.IsNullOrWhiteSpace(a[0]),"需要一个文件路径、图层 ID 或标记名。");
         string v=a[0];
@@ -656,48 +651,12 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
             if(app=="job")return JobCommand(argv.Skip(1).ToArray());
             Need(FlowApps.Contains(app),"使用 adobe --help 查看命令。");
             var forward=new List<string>();
-            bool hasRetries=false,hasRetryDelay=false;
+            var retry=new RetryOptions();
             for(int i=1;i<argv.Length;i++){
-                if(app=="ps"){
-                    string mode=null;
-                    if(argv[i]=="--backend"){
-                        Need(i+1<argv.Length,"--backend 需要 cep 或 uxp。");
-                        mode=argv[++i];
-                    }else if(argv[i].StartsWith("--backend=",StringComparison.Ordinal)){
-                        mode=argv[i].Substring("--backend=".Length);
-                    }
-                    if(mode!=null){
-                        mode=mode.ToLowerInvariant();
-                        Need(mode=="cep"||mode=="uxp","--backend 只支持 cep 或 uxp。");
-                        UseUxpBackend=mode=="uxp";
-                        continue;
-                    }
-                }
-                string raw=argv[i];
-                if(raw=="--retries"||raw.StartsWith("--retries=",StringComparison.Ordinal)){
-                    Need(!hasRetries,"--retries 只能指定一次。");
-                    string text;
-                    if(raw=="--retries"){
-                        Need(i+1<argv.Length,"--retries 需要 0 至 "+HostMaxRetries+" 的整数。");
-                        text=argv[++i];
-                    }else text=raw.Substring("--retries=".Length);
-                    int value;
-                    Need(Int32.TryParse(text,out value)&&value>=0&&value<=HostMaxRetries,"--retries 需要 0 至 "+HostMaxRetries+" 的整数。");
-                    ConfiguredHostRetries=value;hasRetries=true;continue;
-                }
-                if(raw=="--retry-delay-ms"||raw.StartsWith("--retry-delay-ms=",StringComparison.Ordinal)){
-                    Need(!hasRetryDelay,"--retry-delay-ms 只能指定一次。");
-                    string text;
-                    if(raw=="--retry-delay-ms"){
-                        Need(i+1<argv.Length,"--retry-delay-ms 需要 0 至 "+HostMaxRetryDelayMs+" 的整数。");
-                        text=argv[++i];
-                    }else text=raw.Substring("--retry-delay-ms=".Length);
-                    int value;
-                    Need(Int32.TryParse(text,out value)&&value>=0&&value<=HostMaxRetryDelayMs,"--retry-delay-ms 需要 0 至 "+HostMaxRetryDelayMs+" 的整数。");
-                    ConfiguredHostRetryDelayMs=value;hasRetryDelay=true;continue;
-                }
-                forward.Add(raw);
+                if(app=="ps"&&OptionHit(argv[i],"--backend"))UseUxpBackend=BackendOption(argv,ref i)=="uxp";
+                else if(!retry.Take(argv,ref i,null))forward.Add(argv[i]);
             }
+            ConfiguredHostRetries=retry.Retries;ConfiguredHostRetryDelayMs=retry.DelayMs;
             if(forward.Count==0||forward[0]=="--help"){Console.WriteLine(AllHelp);return 0;}
             bool background=forward.Remove("--async");
             Need(!forward.Contains("--async"),"--async 只能指定一次。");

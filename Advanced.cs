@@ -270,6 +270,48 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
                 {"human","可能出现必须由人处理的原生对话框"}}},
             {"count",rows.Count},{"commands",rows}};
     }
+    // ---------- 选项解析公共函数 ----------
+    // OptionHit/OptionValue 处理“--名 值”和“--名=值”两种写法；只接受空格写法的命令直接比较名字，不用 OptionHit。
+    static bool OptionHit(string arg,string name){return arg==name||arg.StartsWith(name+"=",StringComparison.Ordinal);}
+    // a[i] 须已由 OptionHit 命中。空格写法会把 i 移到值上；缺值返回 null，由调用方给出提示。
+    static string OptionValue(IList<string> a,ref int i,string name){
+        if(a[i].Length>name.Length)return a[i].Substring(name.Length+1);
+        return i+1<a.Count?a[++i]:null;
+    }
+    static bool IntIn(string text,int min,int max,out int value){return Int32.TryParse(text,out value)&&value>=min&&value<=max;}
+    // 从参数中取出“--名 值”并移除；没有该选项时返回 null。
+    static string TakeOption(List<string> a,string name,string usage){
+        int k=a.IndexOf(name);
+        if(k<0)return null;
+        Need(k+1<a.Count,usage);
+        string value=a[k+1];a.RemoveRange(k,2);
+        return value;
+    }
+    static string BackendOption(IList<string> a,ref int i){
+        string mode=OptionValue(a,ref i,"--backend");
+        Need(mode!=null,"--backend 需要 cep 或 uxp。");
+        mode=mode.ToLowerInvariant();
+        Need(mode=="cep"||mode=="uxp","--backend 只支持 cep 或 uxp。");
+        return mode;
+    }
+    // --retries 与 --retry-delay-ms，宿主命令和 adobe flow 共用。usage 为 null 时逐项说明错误，否则一律提示用法。
+    sealed class RetryOptions{
+        public int Retries=HostDefaultRetries,DelayMs=HostDefaultRetryDelayMs;
+        bool hasRetries,hasDelay;
+        public static bool Hit(string arg){return OptionHit(arg,"--retries")||OptionHit(arg,"--retry-delay-ms");}
+        public bool Take(IList<string> a,ref int i,string usage){
+            if(OptionHit(a[i],"--retries")){Read(a,ref i,"--retries",HostMaxRetries,ref hasRetries,ref Retries,usage);return true;}
+            if(OptionHit(a[i],"--retry-delay-ms")){Read(a,ref i,"--retry-delay-ms",HostMaxRetryDelayMs,ref hasDelay,ref DelayMs,usage);return true;}
+            return false;
+        }
+        static void Read(IList<string> a,ref int i,string name,int max,ref bool seen,ref int target,string usage){
+            Need(!seen,usage??name+" 只能指定一次。");
+            seen=true;
+            int value;
+            Need(IntIn(OptionValue(a,ref i,name),0,max,out value),usage??name+" 需要 0 至 "+max+" 的整数。");
+            target=value;
+        }
+    }
     static void ValidateArg(char key,ref string value){
         Need(!String.IsNullOrWhiteSpace(value)&&value.IndexOf('\0')<0,"参数为空。");
         if(key=='s')return;
@@ -416,7 +458,7 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
             string a=argv[i];
             if(a=="--files"){Need(i+1<argv.Length&&list==null,usage);list=argv[++i];}
             else if(a=="--format"){Need(i+1<argv.Length,usage);format=argv[++i].ToLowerInvariant().TrimStart('.');if(format=="jpeg")format="jpg";Need(format=="jpg"||format=="png","--format 只支持 jpg 或 png。");}
-            else if(a=="--width"){Need(i+1<argv.Length&&int.TryParse(argv[i+1],out width)&&width>=1&&width<=30000,"宽度必须为 1 至 30000 像素。");i++;}
+            else if(a=="--width"){Need(i+1<argv.Length&&IntIn(argv[i+1],1,30000,out width),"宽度必须为 1 至 30000 像素。");i++;}
             else if(a=="--action"){Need(i+2<argv.Length,usage);set=argv[++i];name=argv[++i];Need(!String.IsNullOrWhiteSpace(set)&&!String.IsNullOrWhiteSpace(name),"动作组和动作名不能为空。");}
             else{Need(!a.StartsWith("--"),"未知选项 "+a);pos.Add(a);}
         }
