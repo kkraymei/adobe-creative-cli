@@ -2,9 +2,29 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using Map = System.Collections.Generic.Dictionary<string, object>;
+
+// No answer within the time limit. Delivered: Lightroom took the request, so the work may still go on or be done.
+internal sealed class NoReplyException : TimeoutException {
+    public readonly bool Delivered;
+    public NoReplyException(string message, bool delivered) : base(message) { Delivered = delivered; }
+}
+// Lightroom, or another lr command, is still busy with an earlier request. This request was not sent.
+internal sealed class HostBusyException : IOException { public HostBusyException(string message) : base(message) {} }
+
+// Holds off idle sleep, including Modern Standby after the screen turns off; the display may still turn off.
+// Windows ties the request to the thread that made it: create and dispose on the thread that runs the operation.
+internal sealed class KeepAwake : IDisposable {
+    const uint Continuous = 0x80000000, SystemRequired = 0x00000001;
+    [DllImport("kernel32")] static extern uint SetThreadExecutionState(uint flags);
+    readonly uint previous;
+    public KeepAwake() { previous = SetThreadExecutionState(Continuous | SystemRequired); }
+    public void Dispose() { SetThreadExecutionState(Continuous | previous); }
+}
 
 // Small JSON codec. Replaces JavaScriptSerializer, whose first use cost ~65 ms per command.
 // Parse gives Map for objects, List<object> for arrays, int/long for integers,

@@ -654,7 +654,15 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         bool extra=IsExtraCommand(app+"."+av[0])||!(app=="pr"||app=="ps");
         return WithOutputs(app+"."+av[0],extra?Extra(app,av):Execute(app=="ps",av));
     }
+    // 执行类命令、整条 Flow 和等待成片期间不让系统空闲睡眠（熄屏后的新型待机会挂起本进程）；屏幕仍可关闭。
+    // 请求属于本线程，命令也一直在本线程上运行。
+    static bool HoldsAwake(string[] argv){
+        return argv.Contains("--apply")||argv.Length>1&&(argv[0]=="flow"||argv[0]=="me"&&argv[1]=="wait");
+    }
     [STAThread] static int Main(string[] argv){
+        using(HoldsAwake(argv)?new KeepAwake():null)return Run(argv);
+    }
+    static int Run(string[] argv){
         Console.OutputEncoding=new UTF8Encoding(false);
         try{
             if(argv.Length==0||argv[0]=="--help"||argv[0]=="help"||argv[0]=="-h"){Console.WriteLine(AllHelp);return 0;}

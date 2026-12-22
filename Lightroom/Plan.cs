@@ -357,20 +357,21 @@ internal static partial class Plans {
         string verb=argv[0];
         Check(argv.Length>=2,"用法: lr approve 计划.json [--code 摘要前6位] | lr apply|rollback 计划.json [--apply]");
         string file=argv[1];
-        bool force=false,apply=false;int seconds=600;string code=null;
+        bool force=false,apply=false,timed=false;int seconds=600;string code=null;
         for(int i=2;i<argv.Length;i++){
             if(verb!="approve"&&argv[i]=="--apply")apply=true;
             else if(verb=="rollback"&&argv[i]=="--force")force=true;
             else if(verb=="approve"&&argv[i]=="--code"&&i+1<argv.Length)code=argv[++i];
             else if(argv[i]=="--timeout"&&i+1<argv.Length&&verb!="approve"){
                 Check(Int32.TryParse(argv[++i],out seconds)&&seconds>=5&&seconds<=1800,"--timeout 范围 5 至 1800");
+                timed=true;
             }
             else throw new ArgumentException("未识别的参数 "+argv[i]);
         }
         if(verb=="approve"){var plan=Load(file);return Approval.Approve(Path.GetFullPath(file),Summary(plan),Expires(plan),code);}
         if(!apply)return Preview(file,verb);
         bool import="import".Equals(Json.Get(Load(file),"op"));
-        if(verb=="apply")return import?ApplyImport(file,seconds):Apply(file,seconds);
-        return import?RollbackImport(file,force,seconds):Rollback(file,force,seconds);
+        if(verb=="apply")return import?ApplyImport(file,seconds,timed):Apply(file,seconds);
+        return import?RollbackImport(file,force,seconds,timed):Rollback(file,force,seconds);
     }
 }

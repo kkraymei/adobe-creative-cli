@@ -42,6 +42,8 @@ internal static partial class Cli {
   lr rollback D:\plans\p1.json --apply [--force]   按快照或原值恢复
   非交互调用方（AI、脚本）对这些写入使用 --apply 会被拒绝，需走计划；LR_DIRECT_APPLY=1 可跳过。
 分页查询支持 --limit 和 --offset。连接命令支持 --timeout 秒 (5-1800)。
+导入未指定 --timeout 时按张数放宽等待：至少 600 秒，每张 30 秒。超时后回执状态为 unknown，
+等 Lightroom 完成再用 lr rollback；它仍在忙时回滚会拒绝，且不消耗回滚机会。
 结果为 JSON，错误输出到 stderr。lr --version 显示版本。";
     static readonly string[] Sliders = {"Exposure2012","Contrast2012","Highlights2012","Shadows2012",
         "Whites2012","Blacks2012","Texture","Clarity2012","Dehaze","Vibrance","Saturation"};
@@ -191,7 +193,7 @@ internal static partial class Cli {
         }
     }
     // 导入：原位导入文件或文件夹。AI 与脚本须走计划（lr import --path X --plan p.json），回滚时从目录移除本次新导入的照片。
-    static int Import(Dictionary<string,string> o, Bridge lr) {
+    static int Import(Dictionary<string,string> o, Bridge lr, bool timed) {
         var source=Take(o,"--path");
         var list=Take(o,"--files");
         Check((source!=null)!=(list!=null),"导入需要 --path 文件或文件夹，或 --files 清单，二选一。");
@@ -211,7 +213,7 @@ internal static partial class Cli {
             return 0;
         }
         if(!Approval.DirectAllowed(Plans.DirectApplyVariable)) throw new ArgumentException(Plans.GateMessage);
-        var result=lr.Call("import_photos",args);
+        var result=lr.Call("import_photos",args,null,Plans.PhotoSeconds(files.Count,lr.Seconds,timed));
         Console.WriteLine(Json.Encode(result));
         return true.Equals(Json.Get(result,"success")) && !NonEmpty(Json.Get(result,"failed")) ? 0 : 3;
     }
@@ -309,6 +311,10 @@ internal static partial class Cli {
     }
     static int Main(string[] argv) {
         Console.OutputEncoding=new UTF8Encoding(false);
+        // Every write runs on this thread until it returns.
+        using(argv.Contains("--apply")?new KeepAwake():null)return Run(argv);
+    }
+    static int Run(string[] argv) {
         System.Threading.Thread.CurrentThread.CurrentCulture = CultureInfo.InvariantCulture;
         try {
             var q=new Queue<string>(argv);
@@ -324,10 +330,11 @@ internal static partial class Cli {
                 if(op=="preset apply" && q.Count>0 && !q.Peek().StartsWith("--")) preset=q.Dequeue();
             }
             var o=Options(q);
+            bool timed=o.ContainsKey("--timeout");
             int seconds=Number(Take(o,"--timeout",op=="export"||op=="import"?"600":op=="auto"?"300":"60"),5,1800,"--timeout");
             using(var lr=new Bridge(seconds)) {
                 if(op=="review")return Review(o,lr);
-                if(op=="import")return Import(o,lr);
+                if(op=="import")return Import(o,lr,timed);
                 if(new[]{"status","selected","search","preset list"}.Contains(op)) {
                     Console.WriteLine(Json.Encode(Read(op,o,lr))); return 0;
                 }
@@ -336,6 +343,8 @@ internal static partial class Cli {
         } catch(ArgumentException e) {
             Console.Error.WriteLine(e.Message); return 2;
         } catch(HostDialogException e) {
+            Console.Error.WriteLine(e.Message); return 1;
+        } catch(HostBusyException e) {
             Console.Error.WriteLine(e.Message); return 1;
         } catch(Exception e) {
             Console.Error.WriteLine(e.GetBaseException().Message+" 请确认 Lightroom Classic 已打开目录，增效工具管理器中 LRCCli 2 已启动。");

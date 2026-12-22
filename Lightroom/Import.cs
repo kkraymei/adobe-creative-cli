@@ -10,8 +10,17 @@ using Map = System.Collections.Generic.Dictionary<string, object>;
 //   lr import --path D:\Out [--collection 名称] --plan p.json   lists the files and their hashes
 //   lr apply p.json --apply      re-checks the files, imports, records the IDs that are new to the catalog
 //   lr rollback p.json --apply   removes exactly those photos from the catalog; files stay on disk
+// When the CLI stops waiting before Lightroom answers, the receipt says "unknown": Lightroom may still import everything.
+// Rollback then waits for Lightroom to be free and finds the photos by path (see RollbackImport).
 internal static partial class Plans {
     const int SettleStepMs=2000,SettleLimitMs=60000;
+    // Seen live for small JPEGs: 3.7 s per photo, 10.4 s with Premiere loading the machine; removal under 1 s.
+    const int PhotoBaseSeconds=60,PerPhotoSeconds=30;
+    // How long to wait for one import or removal call. An explicit --timeout wins. Waiting long costs nothing when
+    // Lightroom answers sooner, and the bridge stops early if Lightroom exits or shows a dialog.
+    internal static int PhotoSeconds(int count,int seconds,bool timed){
+        return timed?seconds:Math.Max(seconds,PhotoBaseSeconds+PerPhotoSeconds*count);
+    }
     static readonly string[] ImportExtensions={".arw",".cr2",".cr3",".crw",".nef",".nrw",".raf",".orf",".rw2",".pef",".srw",".dng",
         ".jpg",".jpeg",".tif",".tiff",".png",".psd",".psb",".heic",".heif",".avif",".jxl"};
 
@@ -164,7 +173,7 @@ internal static partial class Plans {
         return found;
     }
 
-    static int ApplyImport(string file,int seconds){
+    static int ApplyImport(string file,int seconds,bool timed){
         string path=Path.GetFullPath(file);
         var plan=Load(path);
         var p=(Map)plan["parameters"];
@@ -180,9 +189,36 @@ internal static partial class Plans {
             var before=ResolveImported(lr,files,catalog);
             string digest=Approval.Claim(path,Expires(plan));
             var receipt=new Map{{"status","running"},{"digest",digest},{"op","import"},{"catalog",catalog},{"started",DateTime.UtcNow.ToString("o")},
-                {"already_ids",before.Values.ToList()},{"imported_ids",new List<string>()}};
+                {"already_ids",before.Values.ToList()},{"imported_ids",new List<string>()},{"import_sent",false}};
             int code=0;
             var ids=new List<string>();
+            // sent: import_photos may have run. answered: it has ended. listed: the receipt holds the IDs it added.
+            bool sent=false,answered=false,listed=false;
+            Action list=()=>{
+                var after=ResolveImported(lr,files,catalog);
+                ids=files.Where(after.ContainsKey).Select(f=>after[f]).ToList();
+                var imported=after.Where(kv=>!before.ContainsKey(kv.Key)).Select(kv=>kv.Value).ToList();
+                receipt["imported_ids"]=imported;
+                receipt["ids"]=ids;
+                receipt["not_in_catalog"]=files.Where(f=>!after.ContainsKey(f)).ToList();
+                listed=true;
+                if(imported.Count==0)return;
+                // Lightroom finishes initializing new photos after import_photos returns (seen live: the last
+                // photo's settings changed seconds later). Record the state only once it stops changing, so the
+                // next plan and this plan's rollback do not see that as an edit.
+                var watch=System.Diagnostics.Stopwatch.StartNew();
+                var state=Capture(lr,"import",imported,catalog);
+                while(true){
+                    System.Threading.Thread.Sleep(SettleStepMs);
+                    var again=Capture(lr,"import",imported,catalog);
+                    bool same=imported.All(id=>again[id].Print==state[id].Print);
+                    state=again;
+                    if(same)break;
+                    if(watch.ElapsedMilliseconds>SettleLimitMs){receipt["settle_timeout"]=true;break;}
+                }
+                receipt["settle_ms"]=watch.ElapsedMilliseconds;
+                receipt["after"]=imported.ToDictionary(id=>id,id=>(object)state[id].Print);
+            };
             try{
                 string create=Json.Get(plan,"create_collection") as string;
                 if(create!=null){
@@ -193,36 +229,27 @@ internal static partial class Plans {
                         receipt["created_collection"]=create;
                     } else receipt["collection_existed"]=create;
                 }
-                var request=new Map(p);
-                var r=lr.Call("import_photos",request,catalog);
+                int wait=PhotoSeconds(files.Count,seconds,timed);
+                if(wait>600)Console.Error.WriteLine("正在导入 "+files.Count+" 个文件，最长等待 "+wait+" 秒。请不要中断；万一中断，等 Lightroom 完成后仍可用 lr rollback 移除。");
+                // Saved before sending, so a rollback can still find the photos if this process is killed while waiting.
+                receipt["import_sent"]=true;
+                Approval.WriteReceipt(path,Json.Encode(receipt));
+                sent=true;
+                Map r;
+                try{r=lr.Call("import_photos",new Map(p),catalog,wait);}
+                catch(HostDialogException){throw;}
+                catch(HostBusyException){throw;}
+                catch(IOException){
+                    // The plugin answered with an error. Photos added before it are still in the catalog.
+                    answered=true;list();throw;
+                }
+                answered=true;
                 receipt["report"]=r;
-                var after=ResolveImported(lr,files,catalog);
-                ids=files.Where(after.ContainsKey).Select(f=>after[f]).ToList();
-                var imported=after.Where(kv=>!before.ContainsKey(kv.Key)).Select(kv=>kv.Value).ToList();
-                receipt["imported_ids"]=imported;
-                receipt["ids"]=ids;
-                var missing=files.Where(f=>!after.ContainsKey(f)).ToList();
-                receipt["not_in_catalog"]=missing;
+                list();
+                var missing=((IList)receipt["not_in_catalog"]).Cast<string>().ToList();
                 if(!true.Equals(Json.Get(r,"success"))||Cli.NonEmpty(Json.Get(r,"failed"))||missing.Count>0){
                     receipt["status"]="failed";receipt["error"]="Lightroom 未导入全部文件: "+Json.Encode(missing.Select(Path.GetFileName).Take(20));code=3;
                 } else receipt["status"]="applied";
-                if(imported.Count>0){
-                    // Lightroom finishes initializing new photos after import_photos returns (seen live: the last
-                    // photo's settings changed seconds later). Record the state only once it stops changing, so the
-                    // next plan and this plan's rollback do not see that as an edit.
-                    var watch=System.Diagnostics.Stopwatch.StartNew();
-                    var state=Capture(lr,"import",imported,catalog);
-                    while(true){
-                        System.Threading.Thread.Sleep(SettleStepMs);
-                        var again=Capture(lr,"import",imported,catalog);
-                        bool same=imported.All(id=>again[id].Print==state[id].Print);
-                        state=again;
-                        if(same)break;
-                        if(watch.ElapsedMilliseconds>SettleLimitMs){receipt["settle_timeout"]=true;break;}
-                    }
-                    receipt["settle_ms"]=watch.ElapsedMilliseconds;
-                    receipt["after"]=imported.ToDictionary(id=>id,id=>(object)state[id].Print);
-                }
                 if(code==0&&p.ContainsKey("collection_name")){
                     // The photos must now be in the collection; added_to_collection alone would not show which ones.
                     var inside=CollectionIds(lr,(string)p["collection_name"],catalog);
@@ -232,52 +259,127 @@ internal static partial class Plans {
                 }
                 receipt["verified"]=code==0;
             }catch(Exception e){
-                receipt["status"]="failed";receipt["error"]=e.Message;receipt["verified"]=false;code=3;
+                // Never picked up: nothing was imported. Otherwise, without a list of IDs, the outcome is unknown, not failed.
+                bool never=!answered&&(e is HostBusyException||e is NoReplyException&&!((NoReplyException)e).Delivered||
+                    e is HostDialogException&&!((HostDialogException)e).Delivered);
+                if(never)receipt["import_sent"]=false;
+                receipt["status"]=sent&&!listed&&!never?"unknown":"failed";
+                receipt["error"]=e.Message;receipt["verified"]=false;code=3;
             }
+            bool unknown="unknown".Equals(receipt["status"]);
             receipt["finished"]=DateTime.UtcNow.ToString("o");
             Approval.WriteReceipt(path,Json.Encode(receipt));
             Console.WriteLine(Json.Encode(new Map{{"success",code==0},{"plan",path},{"status",receipt["status"]},{"count",files.Count},
-                {"imported",((IList)receipt["imported_ids"]).Count},{"already_in_catalog",before.Count},{"error",Json.Get(receipt,"error")},
+                {"imported",unknown?null:(object)((IList)receipt["imported_ids"]).Count},{"already_in_catalog",before.Count},{"error",Json.Get(receipt,"error")},
                 {"collection",Json.Get(p,"collection_name")},{"created_collection",Json.Get(receipt,"created_collection")},{"collection_count",Json.Get(receipt,"collection_count")},
                 {"ids",String.Join(",",ids)},{"rollback","lr rollback \""+path+"\" --apply"}}));
-            if(code!=0)Console.Error.WriteLine("导入未完全成功，回执见 "+path+Approval.AppliedSuffix+"。可用 lr rollback 移除已导入的照片。");
+            if(unknown)Console.Error.WriteLine("导入结果未知："+receipt["error"]+" Lightroom 可能仍在导入，请不要重新导入。等它完成后核对收藏夹；要撤销时运行 lr rollback，它会按路径找回本次导入的照片，Lightroom 仍在忙时会拒绝且不消耗回滚机会。");
+            else if(code!=0)Console.Error.WriteLine("导入未完全成功，回执见 "+path+Approval.AppliedSuffix+"。可用 lr rollback 移除已导入的照片。");
             return code;
         }
     }
 
     static HashSet<string> CollectionIds(Bridge lr,string name,string catalog){
-        var ids=new HashSet<string>();
+        return new HashSet<string>(CollectionRows(lr,name,catalog).Select(row=>Id(Json.Get(row,"id"))));
+    }
+    // revision: also ask for lastEditTime and editCount.
+    static List<Map> CollectionRows(Bridge lr,string name,string catalog,bool revision=false){
+        var all=new List<Map>();
         for(int offset=0;;offset+=500){
-            var r=lr.Call("get_collection_photos",new Map{{"collection_name",name},{"limit",500},{"offset",offset}},catalog);
+            var args=new Map{{"collection_name",name},{"limit",500},{"offset",offset}};
+            if(revision)args["include_revision"]=true;
+            var r=lr.Call("get_collection_photos",args,catalog);
             var rows=Json.Get(r,"photos") as IList;
-            if(rows!=null)foreach(var row in rows.OfType<Map>())ids.Add(Id(Json.Get(row,"id")));
-            if(!true.Equals(Json.Get(r,"has_more"))||rows==null||rows.Count==0)return ids;
+            if(rows!=null)all.AddRange(rows.OfType<Map>());
+            if(!true.Equals(Json.Get(r,"has_more"))||rows==null||rows.Count==0)return all;
         }
     }
 
-    static int RollbackImport(string file,bool force,int seconds){
+    // True when the photos this import added were never listed: the CLI gave up or was killed while Lightroom went on.
+    static bool OutcomeUnknown(Map plan,Map receipt){
+        string status=Json.Get(receipt,"status") as string;
+        if(status=="unknown"||status=="running")return status=="unknown"||true.Equals(Json.Get(receipt,"import_sent"));
+        // Receipts written before "unknown" existed. Only a timeout of import_photos itself counts: when creating
+        // the collection timed out, the receipt names neither a created nor an existing collection.
+        var error=Json.Get(receipt,"error") as string;
+        return status=="failed"&&!receipt.ContainsKey("import_sent")&&!receipt.ContainsKey("ids")&&error!=null&&error.StartsWith("No reply.",StringComparison.Ordinal)&&
+            (!plan.ContainsKey("create_collection")||receipt.ContainsKey("created_collection")||receipt.ContainsKey("collection_existed"));
+    }
+
+    // Photos without a recorded after-state may be removed only on positive evidence that nobody edited them since the
+    // import: Lightroom's own edit counter and edit time are both still zero, and no rating, flag, label, keyword, text
+    // or virtual copy is present. Seen in LrC 15.2 catalogs: 0 after import and after exports, 1 or more after develop
+    // edits. The plugin returns the counters only for photos in a collection, so without one this cannot be shown.
+    // Returns id -> reason for every photo that does not pass.
+    static Dictionary<string,string> MaybeEdited(Bridge lr,Map plan,List<string> ids,string catalog){
+        var why=new Dictionary<string,string>();
+        var name=Json.Get((Map)plan["parameters"],"collection_name") as string;
+        var rows=new Dictionary<string,Map>();
+        if(name!=null&&MatchCollection(ListCollections(lr,catalog),name).Count==1)
+            foreach(var row in CollectionRows(lr,name,catalog,true))rows[Id(Json.Get(row,"id"))]=row;
+        foreach(var id in ids){
+            if(!rows.ContainsKey(id)){why[id]="没有编辑计数（不在本计划的收藏夹中）";continue;}
+            object count=Json.Get(rows[id],"editCount"),time=Json.Get(rows[id],"lastEditTime");
+            if(count==null)why[id]="Lightroom 没有返回编辑计数";
+            else if(Num(count)!=0||Num(time)!=0)why[id]="导入后编辑过";
+        }
+        var read=new HashSet<string>();
+        for(int i=0;i<ids.Count;i+=100){
+            var r=lr.Call("get_photo_metadata",new Map{{"photo_ids",ids.Skip(i).Take(100).ToList()}},catalog);
+            foreach(Map m in (IList)(Json.Get(r,"photos")??new List<object>())){
+                string label=Json.Get(m,"colorLabel") as string,id=Id(Json.Get(m,"id"));
+                read.Add(id);
+                if(why.ContainsKey(id))continue;
+                if(Num(Json.Get(m,"rating"))!=0||Num(Json.Get(m,"pickStatus"))!=0||
+                    !String.IsNullOrEmpty(label)&&label!="none"&&label!="gray")why[id]="有星级、旗标或色标";
+                else if(Cli.NonEmpty(Json.Get(m,"keywords"))||new[]{"title","caption","headline"}.Any(k=>!String.IsNullOrWhiteSpace(Json.Get(m,k) as string)))
+                    why[id]="有关键字或说明文字";
+                else if(Cli.NonEmpty(Json.Get(Json.Get(m,"virtualCopy") as Map,"copyIds")))why[id]="有虚拟副本";
+            }
+        }
+        foreach(var id in ids)if(!read.Contains(id)&&!why.ContainsKey(id))why[id]="没有读到元数据";
+        return why;
+    }
+
+    static int RollbackImport(string file,bool force,int seconds,bool timed){
         string path=Path.GetFullPath(file);
         var plan=Load(path);
-        var receipt=Json.Parse(Approval.ReadReceipt(path));
-        Check(!"running".Equals(Json.Get(receipt,"status")),"计划仍在执行或执行被中断，先在 Lightroom 中核对。");
+        Approval.ReadReceipt(path);
         Check(!force||Approval.Interactive,"--force 只能由你本人在终端使用。");
-        var ids=((IList)(Json.Get(receipt,"imported_ids")??new List<object>())).Cast<object>().Select(Id).ToList();
-        var after=Json.Get(receipt,"after") as Map;
         var files=Items(plan).Select(it=>(string)it["path"]).ToList();
         using(var lr=new Bridge(seconds)){
+            // The bridge refuses while Lightroom still works on an earlier request or another lr command waits for one,
+            // so past this call the import has ended. Nothing is claimed yet: a refusal here can simply be retried.
             string catalog=Catalog(lr,plan);
-            if(ids.Count>0&&!force){
-                Check(after!=null,"回执缺少导入后的状态，需由你本人在终端加 --force 回滚。");
+            var receipt=Json.Parse(Approval.ReadReceipt(path)); // read only now: the import may have just finished writing it
+            bool unknown=OutcomeUnknown(plan,receipt);
+            Check(unknown||!"running".Equals(Json.Get(receipt,"status")),"计划执行被中断，回执没有记录是否已发出导入，先在 Lightroom 中核对。");
+            var ids=((IList)(Json.Get(receipt,"imported_ids")??new List<object>())).Cast<object>().Select(Id).ToList();
+            var after=Json.Get(receipt,"after") as Map;
+            if(unknown){
+                var already=Json.Get(receipt,"already_ids") as IList;
+                Check(already!=null,"回执没有记录导入前已在目录中的照片，无法区分，未执行。请在 Lightroom 中手动处理。");
+                var old=already.Cast<object>().Select(Id).ToList();
+                ids=ResolveImported(lr,files,catalog).Values.Where(id=>!old.Contains(id)).ToList();
+            }
+            if(ids.Count>0&&!force&&after==null){
+                var edited=MaybeEdited(lr,plan,ids,catalog);
+                Check(edited.Count==0,"导入后的状态没有记录，"+ids.Count+" 张中有 "+edited.Count+" 张不能确认未被编辑，未执行: "+
+                    String.Join("；",edited.GroupBy(kv=>kv.Value).Select(g=>g.Key+" "+String.Join(",",g.Take(20).Select(kv=>kv.Key))))+
+                    "。请在 Lightroom 中核对，确认可以丢弃后由你本人在终端加 --force。");
+            } else if(ids.Count>0&&!force){
                 var now=Capture(lr,"import",ids,catalog);
                 var drift=ids.Where(id=>!Equals(Json.Get(after,id),now[id].Print)).ToList();
                 Check(drift.Count==0,"导入后这些照片已被调整，移除会丢失这些调整，未执行: "+String.Join(",",drift.Take(20))+"。先回滚之后的计划，或由你本人在终端加 --force。");
             }
             Approval.ClaimRollback(path,"{\"status\":\"running\"}");
             var result=new Map{{"status","rolled-back"},{"started",DateTime.UtcNow.ToString("o")},{"removed_ids",ids}};
+            if(unknown)result["found_by_path"]=true;
             int code=0;
             try{
                 for(int i=0;i<ids.Count;i+=100){
-                    var r=lr.Call("remove_photos_from_catalog",new Map{{"photo_ids",ids.Skip(i).Take(100).ToList()},{"confirm",true}},catalog);
+                    var r=lr.Call("remove_photos_from_catalog",new Map{{"photo_ids",ids.Skip(i).Take(100).ToList()},{"confirm",true}},catalog,
+                        PhotoSeconds(Math.Min(100,ids.Count-i),seconds,timed));
                     if(!true.Equals(Json.Get(r,"success"))||Cli.NonEmpty(Json.Get(r,"failed")))throw new IOException("Lightroom 报告未完成: "+Json.Encode(r));
                 }
                 var left=ResolveImported(lr,files,catalog).Values.Where(ids.Contains).ToList();
