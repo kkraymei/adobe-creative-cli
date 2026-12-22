@@ -6,7 +6,14 @@
  <LocaleList><Locale Code="All"/></LocaleList>
  <RequiredRuntimeList><RequiredRuntime Name="CSXS" Version="11.0"/></RequiredRuntimeList>
  </ExecutionEnvironment>
- <DispatchInfoList><Extension Id="io.github.kkraymei.adobecli.panel"><DispatchInfo>
+ <DispatchInfoList><Extension Id="io.github.kkraymei.adobecli.panel">
+ <!-- Premiere restores a saved panel as a blank floating window whose engine dies after one heartbeat. As an invisible extension it has no panel or menu entry to restore. -->
+ <DispatchInfo Host="PPRO">
+ <Resources><MainPath>./index.html</MainPath></Resources>
+ <Lifecycle><AutoVisible>false</AutoVisible><StartOn><Event>com.adobe.csxs.events.ApplicationInitialized</Event><Event>applicationActivate</Event><Event>com.adobe.csxs.events.ApplicationActivate</Event></StartOn></Lifecycle>
+ <UI><Type>Custom</Type><Geometry><Size><Width>290</Width><Height>110</Height></Size></Geometry></UI>
+ </DispatchInfo>
+ <DispatchInfo>
  <Resources><MainPath>./index.html</MainPath></Resources>
  <Lifecycle><AutoVisible>false</AutoVisible><StartOn><Event>com.adobe.csxs.events.ApplicationInitialized</Event><Event>applicationActivate</Event><Event>com.adobe.csxs.events.ApplicationActivate</Event></StartOn></Lifecycle>
  <UI><Type>Panel</Type><Menu>Adobe CLI</Menu><Geometry><Size><Width>290</Width><Height>110</Height></Size></Geometry></UI>

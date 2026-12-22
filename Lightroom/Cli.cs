@@ -22,10 +22,10 @@ internal static partial class Cli {
   lr rate --ids 12,34 --rating 5 [--flag pick|reject|none]
   lr preset apply ""预设名称"" --selected [--folder 分组]
   lr preset apply --uuid 预设UUID --selected
-  lr export --selected --output D:\Photos [--quality 95] [--format jpeg|png|tiff|original]
+  lr export --selected --output D:\Photos [--quality 95] [--width 最大像素宽] [--format jpeg|png|tiff|original]
   lr import --path D:\Photos\Out [--collection 名称] [--plan p.json | --apply]   原位导入文件或文件夹（递归）
   lr import --files 清单|- [--collection 名称] --plan p.json   清单里的文件须恰好是所在文件夹的全部照片
-  lr export --ids 12,34 --output D:\Photos --by-id [--format jpeg|png] [--apply]
+  lr export --ids 12,34 --output D:\Photos --by-id [--format jpeg|png] [--width 4096] [--apply]
 调色参数为绝对值。exposure 范围 -5 至 5，其余范围 -100 至 100
   --contrast --highlights --shadows --whites --blacks --texture
   --clarity --dehaze --vibrance --saturation
@@ -144,6 +144,10 @@ internal static partial class Cli {
         if(o.ContainsKey("--quality")) {
             Check((string)args["format"]=="jpeg","只有 JPEG 支持 --quality。");
             args["quality"]=Number(Take(o,"--quality"),0,100,"--quality");
+        }
+        if(o.ContainsKey("--width")) {
+            Check((string)args["format"]!="original","导出原始文件时不能指定 --width。");
+            args["width"]=Number(Take(o,"--width"),16,65000,"--width");
         }
         return "export_photos";
     }

@@ -18,7 +18,7 @@ partial class Adobe {
     const string AeRenderHelp=@"
 adobe ae aerender <工程.aep> <合成名> <新文件.mp4|.mov> [--start 帧] [--end 帧] [--mfr on|off]
                   [--rs 渲染设置模板] [--om 输出模块模板] [--timeout 秒] [--apply]
-  用 aerender 冷启动独立引擎无界面渲染，不连接也不改动已打开的 AE。默认预览，--apply 执行。
+  用 aerender 在私有桌面冷启动独立引擎渲染，不出现窗口、不抢焦点，不连接也不改动已打开的 AE。默认预览，--apply 执行。
   先写同目录的 adobecli-render-<ID> 暂存文件，退出码、日志错误、MP4/MOV 结构全部通过后才移到目标；
   失败时删除本次暂存并保留日志供排查。AE 会在工程旁自建“工程名 日志”文件夹。";
     static readonly string[] AeRenderFormats={".mp4",".mov"};
@@ -115,31 +115,15 @@ adobe ae aerender <工程.aep> <合成名> <新文件.mp4|.mov> [--start 帧] [-
         string log=Path.Combine(Root,"aerender-"+id+".log");
         var args=AeRenderArgs(job,staging,log);
         var clock=Stopwatch.StartNew();
-        var stdout=new StringBuilder();var stderr=new StringBuilder();
-        int exit;bool timedOut=false;
-        var psi=new ProcessStartInfo(exe,String.Join(" ",args.Select(Quote))){
-            UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,
-            WorkingDirectory=Path.GetDirectoryName(exe),StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
-        using(var p=new Process{StartInfo=psi}){
-            p.OutputDataReceived+=(s,e)=>{if(e.Data!=null)lock(stdout)stdout.AppendLine(e.Data);};
-            p.ErrorDataReceived+=(s,e)=>{if(e.Data!=null)lock(stderr)stderr.AppendLine(e.Data);};
-            p.Start();
-            p.StandardInput.Close();
-            p.BeginOutputReadLine();p.BeginErrorReadLine();
-            if(!p.WaitForExit((int)Math.Min((long)job.TimeoutSec*1000,Int32.MaxValue))){
-                timedOut=true;
-                AeRenderKillTree(p.Id);
-                p.WaitForExit(30000);
-            }else p.WaitForExit();
-            exit=timedOut?-1:p.ExitCode;
-        }
-        string outText;lock(stdout)outText=stdout.ToString();
-        string errText;lock(stderr)errText=stderr.ToString();
+        // 后台的 AfterFX.com 没有可见窗口也会占住前台约 3.5 秒；放到私有桌面，用户的键盘焦点不受影响。
+        var run=RunOnPrivateDesktop(exe,String.Join(" ",args.Select(Quote)),Path.GetDirectoryName(exe),(int)Math.Min((long)job.TimeoutSec*1000,Int32.MaxValue));
+        bool timedOut=run.TimedOut;int exit=timedOut?-1:run.Exit;
+        string outText=run.Out,errText=run.Err;
         var check=AeRenderInspectLog(log);
         string actual=AeRenderActualOutput(check,staging);
 
         string reason=null,message=null;
-        if(timedOut){reason="render-timeout";message="aerender 超过 "+job.TimeoutSec+" 秒未结束，已终止其进程树。";}
+        if(timedOut){reason="render-timeout";message="aerender 超过 "+job.TimeoutSec+" 秒未结束，已终止其进程树。"+(run.Windows.Count>0?"当时有窗口在等待："+String.Join("；",run.Windows)+"。":"");}
         else if(exit!=0){reason="render-exit";message="aerender 以退出码 "+exit+" 结束。";}
         else if(!(bool)check["logFound"]){reason="render-log-missing";message="aerender 没有写出日志，无法确认渲染结果。";}
         else if((int)check["errorCount"]>0){reason="render-log-errors";message="aerender 日志记录了错误："+Field(check,"firstError");}

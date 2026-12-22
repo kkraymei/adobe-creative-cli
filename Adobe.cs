@@ -233,14 +233,30 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         double age=(now-stamp).TotalMilliseconds,up=(now-start.Value).TotalMilliseconds;
         string name=module=="pr"?"Premiere":module=="me"?"Media Encoder":module=="ae"?"After Effects":module=="br"?"Bridge":module=="au"?"Audition":module;
         string fix="请在 "+name+" 里关闭再打开 窗口 > 扩展 > Adobe CLI";
-        // 实测：Premiere 从工作区恢复出空白的 Adobe CLI 浮动面板时，扩展写一次心跳后即停；关掉该面板再从菜单重开即恢复。
-        if(module=="pr")fix="若 Premiere 里有空白的 Adobe CLI 浮动面板，先关掉它；然后从 窗口 > 扩展 > Adobe CLI 重新打开";
+        // Premiere 里本扩展是不可见扩展，没有菜单项；旧工作区残留的空白面板会让它停跳，关掉后切换窗口即重新激活。
+        if(module=="pr")fix="若 Premiere 里有空白的 Adobe CLI 浮动面板，先关掉它；然后切到别的窗口再切回 Premiere";
         fix+="。仍无心跳时重启 "+name;
         if(stamp>=start.Value&&age>CepStaleMs)
             return module+" CEP 扩展心跳已停 "+(long)(age/1000)+" 秒（"+name+" 仍在运行），请求不会被认领。"+fix+"。";
         if(stamp<start.Value&&up>CepWarmupMs)
             return name+" 已运行 "+(long)(up/1000)+" 秒，Adobe CLI 扩展仍无心跳，请求不会被认领。"+fix+"。";
         return null;
+    }
+    // 同一应用的命令逐个执行。短查询撞上时排队片刻；仍被占用就明确报告，此时请求尚未发出，可以安全重试。
+    const int AppLockWaitMs=10000;
+    static FileStream AppLock(string name){
+        string path=Path.Combine(Root,name+".lock");
+        var clock=Stopwatch.StartNew();
+        while(true){
+            try{return new FileStream(path,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);}
+            catch(IOException e){
+                int code=e.HResult&0xffff;
+                if(code!=32&&code!=33)throw; // 只等共享冲突；磁盘或权限错误立即报告
+                if(clock.ElapsedMilliseconds>=AppLockWaitMs)
+                    throw RetryMark(new IOException("另一条 "+name+" 命令仍在执行（"+name+".lock），已等待 "+(AppLockWaitMs/1000)+" 秒；本命令没有发出，请稍后重试。",e),true,false,"app-busy");
+            }
+            Thread.Sleep(50);
+        }
     }
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     static extern bool IsWindowEnabled(IntPtr hwnd);
@@ -670,7 +686,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
             }
             // aerender 用独立引擎，不经过 AE 的 CEP 通道；单独加锁，长时间渲染不阻塞 ae status 等查询。
             string lockName=app=="ae"&&forward[0]=="aerender"?"aerender":app;
-            using(var mutex=new FileStream(Path.Combine(Root,lockName+".lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None)){
+            using(var mutex=AppLock(lockName)){
                 var av=forward.ToArray();
                 var result=Dispatch(app,av);
                 // 执行类命令附上完成凭证；产物核验失败时以 3 报告，结果照常输出。

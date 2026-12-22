@@ -50,8 +50,14 @@ function tick(){
         api.evalScript('('+g+'=('+src+'\n)).apply(null,'+args+')',w=>finish(w||'{"error":"No host response"}'));
     });
 }
-if(host){
-    const ready=()=>fs.writeFile(root+'ready',String(Date.now()));
-    ready();setInterval(ready,3000);
+function start(){
+    if(host){
+        const ready=()=>fs.writeFile(root+'ready',String(Date.now()));
+        ready();setInterval(ready,3000);
+    }
+    setInterval(tick,25);
 }
-setInterval(tick,25);
+// Premiere 的 Dynamic Link 和 aerender 会在后台另起一个没有界面的 AE，它同样加载本扩展。
+// 只让带界面的 AE 收命令、写心跳，否则请求会随机落到后台那个空工程里。
+if(host==='ae')api.evalScript('app.isUISuppressed',v=>{if(v!=='true')start();else info.textContent='Adobe CLI 2 · ae (background)';});
+else start();

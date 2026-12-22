@@ -369,7 +369,7 @@ if(action==='import'){
             // 送进 Media Encoder 队列并开始编码；文件由 ME 异步写出，用 adobe me wait 核验。
             var encFile=dest(x[0]),enc=app.encoder;
             ensure(enc&&typeof enc.encodeSequence==="function","Media Encoder API unavailable");
-            enc.launchEncoder();
+            if(x[2]!=="me-running")enc.launchEncoder();
             var jobId=enc.encodeSequence(s,encFile.fsName,x[1],enc.ENCODE_ENTIRE,0);
             ensure(jobId&&String(jobId)!=="0","Media Encoder rejected the sequence");
             enc.startBatch();
