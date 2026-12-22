@@ -6,7 +6,7 @@ using System.Text;
 
 partial class Adobe {
     static void LoadLocalUxp(int timeoutMs){
-        string dir=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Uxp","Loader");
+        string dir=Path.Combine(ProgramDir(),"Uxp","Loader");
         string node=File.ReadAllText(Path.Combine(dir,"node.path")).Trim();
         Need(node.Length>3 && node[1]==':' && node[2]=='\\' &&
              Path.GetFileName(node).Equals("node.exe",StringComparison.OrdinalIgnoreCase) &&

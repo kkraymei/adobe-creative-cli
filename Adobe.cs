@@ -92,6 +92,23 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         if(String.IsNullOrEmpty(path))return;
         try{if(File.Exists(path))File.Delete(path);}catch(IOException){}catch(UnauthorizedAccessException){}
     }
+    [System.Runtime.InteropServices.DllImport("kernel32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern int GetFinalPathNameByHandleW(Microsoft.Win32.SafeHandles.SafeFileHandle file,StringBuilder path,int capacity,int flags);
+    // The folder adobe.exe really is in. BaseDirectory is the link's folder when started through a symbolic link, such as the WinGet one.
+    static string ProgramDir(){
+        string home=AppDomain.CurrentDomain.BaseDirectory;
+        try{
+            var real=new StringBuilder(32768);
+            using(var self=new FileStream(typeof(Adobe).Assembly.Location,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
+                int length=GetFinalPathNameByHandleW(self.SafeFileHandle,real,real.Capacity,0);
+                if(length<=0||length>=real.Capacity)return home;
+            }
+            string path=real.ToString();
+            if(path.StartsWith(@"\\?\UNC\"))path=@"\\"+path.Substring(8);
+            else if(path.StartsWith(@"\\?\"))path=path.Substring(4);
+            return Path.GetDirectoryName(path);
+        }catch(IOException){return home;}catch(UnauthorizedAccessException){return home;}
+    }
     delegate bool PsWindowEnum(IntPtr hwnd,IntPtr state);
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     static extern bool EnumWindows(PsWindowEnum callback,IntPtr state);
