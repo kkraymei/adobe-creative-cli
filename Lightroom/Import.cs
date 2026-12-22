@@ -7,9 +7,9 @@ using System.Text;
 using Map = System.Collections.Generic.Dictionary<string, object>;
 
 // Import as a plan, so photos made elsewhere (for example by IEDT) enter the catalog only after approval.
-//   lr import --path D:\Out [--collection 名称] --plan p.json   lists the files and their hashes
-//   lr apply p.json --apply      re-checks the files, imports, records the IDs that are new to the catalog
-//   lr rollback p.json --apply   removes exactly those photos from the catalog; files stay on disk
+//   adobe lr import --path D:\Out [--collection 名称] --plan p.json   lists the files and their hashes
+//   adobe lr apply p.json --apply      re-checks the files, imports, records the IDs that are new to the catalog
+//   adobe lr rollback p.json --apply   removes exactly those photos from the catalog; files stay on disk
 // When the CLI stops waiting before Lightroom answers, the receipt says "unknown": Lightroom may still import everything.
 // Rollback then waits for Lightroom to be free and finds the photos by path (see RollbackImport).
 internal static partial class Plans {
@@ -131,7 +131,7 @@ internal static partial class Plans {
         string path=Path.GetFullPath(file);
         string digest=Approval.WritePlan(path,Json.Encode(doc));
         Console.WriteLine(Json.Encode(new {plan=path,sha256=digest,code=digest.Substring(0,Approval.CodeLength),status="pending",
-            op="import",count=files.Count,parameters,create_collection=create?collection:null,next="批准后运行: lr apply \""+path+"\" --apply"}));
+            op="import",count=files.Count,parameters,create_collection=create?collection:null,next="批准后运行: adobe lr apply \""+path+"\" --apply"}));
         return 0;
     }
 
@@ -230,7 +230,7 @@ internal static partial class Plans {
                     } else receipt["collection_existed"]=create;
                 }
                 int wait=PhotoSeconds(files.Count,seconds,timed);
-                if(wait>600)Cli.Note("正在导入 "+files.Count+" 个文件，最长等待 "+wait+" 秒。请不要中断；万一中断，等 Lightroom 完成后仍可用 lr rollback 移除。");
+                if(wait>600)Cli.Note("正在导入 "+files.Count+" 个文件，最长等待 "+wait+" 秒。请不要中断；万一中断，等 Lightroom 完成后仍可用 adobe lr rollback 移除。");
                 // Saved before sending, so a rollback can still find the photos if this process is killed while waiting.
                 receipt["import_sent"]=true;
                 Approval.WriteReceipt(path,Json.Encode(receipt));
@@ -272,9 +272,9 @@ internal static partial class Plans {
             Console.WriteLine(Json.Encode(new Map{{"success",code==0},{"plan",path},{"status",receipt["status"]},{"count",files.Count},
                 {"imported",unknown?null:(object)((IList)receipt["imported_ids"]).Count},{"already_in_catalog",before.Count},{"error",Json.Get(receipt,"error")},
                 {"collection",Json.Get(p,"collection_name")},{"created_collection",Json.Get(receipt,"created_collection")},{"collection_count",Json.Get(receipt,"collection_count")},
-                {"ids",String.Join(",",ids)},{"rollback","lr rollback \""+path+"\" --apply"}}));
-            if(unknown)Cli.Fail("导入结果未知："+receipt["error"]+" Lightroom 可能仍在导入，请不要重新导入。等它完成后核对收藏夹；要撤销时运行 lr rollback，它会按路径找回本次导入的照片，Lightroom 仍在忙时会拒绝且不消耗回滚机会。");
-            else if(code!=0)Cli.Fail("导入未完全成功，回执见 "+path+Approval.AppliedSuffix+"。可用 lr rollback 移除已导入的照片。");
+                {"ids",String.Join(",",ids)},{"rollback","adobe lr rollback \""+path+"\" --apply"}}));
+            if(unknown)Cli.Fail("导入结果未知："+receipt["error"]+" Lightroom 可能仍在导入，请不要重新导入。等它完成后核对收藏夹；要撤销时运行 adobe lr rollback，它会按路径找回本次导入的照片，Lightroom 仍在忙时会拒绝且不消耗回滚机会。");
+            else if(code!=0)Cli.Fail("导入未完全成功，回执见 "+path+Approval.AppliedSuffix+"。可用 adobe lr rollback 移除已导入的照片。");
             return code;
         }
     }

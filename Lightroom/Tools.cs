@@ -71,7 +71,7 @@ internal static class Tools {
             Console.WriteLine(Json.Encode(av.Length==1?(object)specs.Keys.ToArray():Spec(av[1])));return 0;
         }
         var a=new Queue<string>(av.Skip(1));
-        Require(a.Count>0,"lr call NAME [--file args.json] | lr workflow FILE");
+        Require(a.Count>0,"adobe lr call NAME [--file args.json] | adobe lr workflow FILE");
         var target=a.Dequeue();
         bool apply=false; int timeout=60; string file=null;
         while(a.Count>0){
