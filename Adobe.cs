@@ -704,6 +704,10 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
     }
     static string CepBus{get{return Path.Combine(Path.GetDirectoryName(Root),"Adobe","CEP","extensions","io.github.kkraymei.adobecli","bus.js");}}
     [STAThread] static int Main(string[] argv){
+        if(Sys.Mac&&String.IsNullOrEmpty(Environment.GetEnvironmentVariable("IEDT_EXE"))){
+            string iedt=Sys.DefaultIedt(ProgramDir());
+            if(iedt!=null)Environment.SetEnvironmentVariable("IEDT_EXE",iedt);
+        }
         bool hold=HoldsAwake(argv);
         // Flow 的子步骤不重复提醒，由 Flow 自己提醒一次。
         if(hold&&Environment.GetEnvironmentVariable("ADOBE_FLOW_CHILD")!="1")BatteryNote.Start();

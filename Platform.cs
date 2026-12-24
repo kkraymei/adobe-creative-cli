@@ -73,6 +73,8 @@ internal static class Sys {
         string ext=Path.GetExtension(file).ToLowerInvariant();
         return ext==".8bi"||ext==".8ba"||ext==".dll";
     }
+    // 没有设 IEDT_EXE 时改用的程序。Windows 由 IedtAdapter.cs 自己查找，返回 null。
+    public static string DefaultIedt(string programDir){return null;}
     // 固定磁盘上名为 name 的本地程序。
     public static bool IsLocalProgram(string path,string name){
         return path.Length>3 && path[1]==':' && path[2]=='\\' &&
