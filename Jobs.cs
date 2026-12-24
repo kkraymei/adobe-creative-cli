@@ -337,8 +337,11 @@ partial class Adobe {
                 result["status"]=p.ExitCode==0?"succeeded":p.ExitCode==3?"partial":"failed";
                 Map parsed=null;try{if(o.Length>0)parsed=Json.Parse(o);}catch(FormatException){}
                 if(parsed!=null)result["result"]=parsed;else if(o.Length>0)result["output"]=o;
-                Map err=null;try{if(e.StartsWith("{"))err=Json.Parse(e);}catch(FormatException){}
-                if(err!=null)result["error"]=err;else if(e.Length>0)result["stderr"]=e;
+                // 错误总在最后一行，前面可能有 {"note":...} 提醒行。
+                int cut=e.LastIndexOf('\n')+1;
+                Map err=null;try{if(cut<e.Length&&e[cut]=='{')err=Json.Parse(e.Substring(cut));}catch(FormatException){}
+                if(err!=null&&err.ContainsKey("error")){result["error"]=err;e=e.Substring(0,cut).Trim();}else err=null;
+                if(e.Length>0)result["stderr"]=e;
                 var completion=parsed==null?null:Json.Get(parsed,"completion") as Map;
                 result["stage"]=completion!=null?Json.Get(completion,"stage"):err!=null&&Json.Get(err,"stage")!=null?err["stage"]:p.ExitCode==0?StageCompleted:null;
             }

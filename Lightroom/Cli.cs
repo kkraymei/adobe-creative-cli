@@ -52,6 +52,7 @@ internal static partial class Cli {
         Console.Error.WriteLine(Json.Encode(new Map{{"note",message}}));
     }
     internal static void Fail(string message, Exception e=null) {
+        BatteryNote.Stop();
         var error=new Map{{"error",message}};
         var dialog=e as HostDialogException;
         var silent=e as NoReplyException;

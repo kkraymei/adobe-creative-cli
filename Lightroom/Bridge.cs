@@ -6,6 +6,7 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using Map = System.Collections.Generic.Dictionary<string, object>;
 
 internal static class Product { public const string Version = "2.3.3"; }
@@ -26,6 +27,27 @@ internal sealed class KeepAwake : IDisposable {
     readonly uint previous;
     public KeepAwake() { previous = SetThreadExecutionState(Continuous | SystemRequired); }
     public void Dispose() { SetThreadExecutionState(Continuous | previous); }
+}
+
+// On battery, Windows drops the KeepAwake request 5 minutes after the sleep timeout and freezes the command until someone wakes the computer.
+// Says so once, as a note on stderr. Short commands are over before the first look; unplugging later is noticed too.
+internal static class BatteryNote {
+    const int FirstMs = 10000, EveryMs = 60000;
+    [StructLayout(LayoutKind.Sequential)] struct PowerStatus { public byte AcLine, Flag, Percent, Saver; public int Left, Full; }
+    [DllImport("kernel32")] static extern bool GetSystemPowerStatus(out PowerStatus status);
+    static readonly object Gate = new object();
+    static Timer timer;
+    static bool OnBattery() { PowerStatus s; return GetSystemPowerStatus(out s) && s.AcLine == 0; }
+    public static void Start() { timer = new Timer(Look, null, FirstMs, EveryMs); }
+    static void Look(object state) {
+        lock (Gate) {
+            if (timer == null || !OnBattery()) return;
+            Stop();
+            Cli.Note("正在用电池：无人操作时，系统会在睡眠超时再过 5 分钟后睡眠，任务随之冻结，唤醒后才继续。长任务请接上电源。");
+        }
+    }
+    // Also called before an error is written, which must stay the last line on stderr.
+    public static void Stop() { lock (Gate) { if (timer != null) timer.Dispose(); timer = null; } }
 }
 
 // Small JSON codec. Replaces JavaScriptSerializer, whose first use cost ~65 ms per command.
