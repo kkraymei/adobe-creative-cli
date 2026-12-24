@@ -1,14 +1,12 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Globalization;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Text;
 using Map=System.Collections.Generic.Dictionary<string,object>;
 
 partial class Adobe {
-    const string DesignHelp=@"Adobe 设计与排版命令（Windows COM）
+    const string DesignHelp=@"Adobe 设计与排版命令（Windows 通过 COM，macOS 通过 AppleScript）
   adobe ai status | documents
   adobe ai artboards [--doc 文档]
   adobe ai new <文本> [--text 文本] [--width 宽] [--height 高] [--size 字号]
@@ -21,7 +19,7 @@ partial class Adobe {
   adobe id export <新文件.indd|idml|pdf|eps|png|jpg|jpeg> [--doc 文档]
 
 ai 为 Adobe Illustrator，id 为 Adobe InDesign。status 与 documents 查询当前应用和已打开的文档；new 新建含文本的文档（默认 800×600 pt、24 pt 字号）；text 向当前或 --doc 指定的文档追加文本；export 把当前或 --doc 指定的文档导出到尚不存在的新文件，返回 outputs 数组。save 可作为 export 的别名。--doc 可写文档名、文档 ID（InDesign）或从 1 开始的序号。
-new、text、export 默认为预览，只校验参数并返回 preview=true；追加 --apply 才通过 COM 实际操作。所有操作都不会关闭文档。
+new、text、export 默认为预览，只校验参数并返回 preview=true；追加 --apply 才实际操作。所有操作都不会关闭文档。
 ";
 
     sealed class DesignParsed {
@@ -30,60 +28,9 @@ new、text、export 默认为预览，只校验参数并返回 preview=true；�
         public readonly Dictionary<string,string> Options=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
     }
 
-    sealed class DesignConnection {
-        public string App;
-        public object Instance;
-        public string ProgId;
-    }
-
     static string DesignProduct(string app){return app=="ai"?"Adobe Illustrator":"Adobe InDesign";}
 
-    static string[] DesignProgIds(string app){
-        if(app=="ai"){
-            var ids=new List<string>{"Illustrator.Application"};
-            for(int i=30;i>=24;i--)ids.Add("Illustrator.Application."+i.ToString(CultureInfo.InvariantCulture));
-            return ids.ToArray();
-        }
-        var id=new List<string>{"InDesign.Application"};
-        for(int i=2026;i>=2020;i--)id.Add("InDesign.Application."+i.ToString(CultureInfo.InvariantCulture));
-        return id.ToArray();
-    }
-
-    static string DesignRegisteredProgId(string app){
-        foreach(var id in DesignProgIds(app))if(Type.GetTypeFromProgID(id)!=null)return id;
-        return null;
-    }
-
-    static DesignConnection DesignConnect(string app,bool launch){
-        Need(!Sys.Mac,"macOS 版还不能操作 "+DesignProduct(app)+"。");
-        var ids=DesignProgIds(app);
-        foreach(var id in ids){
-            try{
-                var active=Sys.ActiveObject(id);
-                if(active!=null)return new DesignConnection{App=app,Instance=active,ProgId=id};
-            }catch(Exception){}
-        }
-        // InDesign 2026 可能未在 ROT 中登记，进程存在时重新获取单实例 COM 接口。
-        if(!launch&&(app!="id"||!Sys.Running("InDesign")))return null;
-        Exception last=null;
-        foreach(var id in ids){
-            var type=Type.GetTypeFromProgID(id);
-            if(type==null)continue;
-            try{
-                var instance=Activator.CreateInstance(type);
-                if(instance!=null)return new DesignConnection{App=app,Instance=instance,ProgId=id};
-            }catch(Exception e){last=e;}
-        }
-        if(last!=null)throw new InvalidOperationException("无法通过 COM 启动 "+DesignProduct(app)+"："+last.Message);
-        throw new InvalidOperationException("未注册 "+DesignProduct(app)+" 的 COM 自动化接口。");
-    }
-
-    static void DesignRelease(DesignConnection connection){
-        if(connection==null||connection.Instance==null)return;
-        try{if(Marshal.IsComObject(connection.Instance))Marshal.FinalReleaseComObject(connection.Instance);}catch(Exception){}
-    }
-
-    // ExtendScript 没有可靠的 JSON.stringify，这里只输出 ASCII，避免 COM 传输时的代码页问题。
+    // ExtendScript 没有可靠的 JSON.stringify，这里只输出 ASCII，避免传输时的编码问题。
     const string DesignJsPrelude=
         "function j(v){\n"+
         "    var bs=String.fromCharCode(92);\n"+
@@ -127,21 +74,7 @@ new、text、export 默认为预览，只校验参数并返回 preview=true；�
         string script=DesignJsPrelude+"\n(function(){var __adobecliUi;try{__adobecliUi="+level+";"+level+"="+quiet+";}catch(e0){__adobecliUi=undefined;}"+
             "try{return (function(){\n"+body+"\n})();}catch(e){return j({error:String(e&&e.message?e.message:e)});}"+
             "finally{if(__adobecliUi!==undefined)try{"+level+"=__adobecliUi;}catch(e1){}}})();";
-        object raw;
-        try{
-            if(connection.App=="ai"){
-                dynamic application=connection.Instance;
-                raw=application.DoJavaScript(script);
-            }else{
-                dynamic application=connection.Instance;
-                // idScriptLanguage.idJavascript = 1246973031。
-                raw=application.DoScript(script,1246973031);
-            }
-        }catch(Exception e){
-            Exception inner=e.InnerException!=null?e.InnerException:e;
-            throw new InvalidOperationException(DesignProduct(connection.App)+" COM 调用失败："+inner.Message);
-        }
-        string text=raw==null?"":Convert.ToString(raw,CultureInfo.InvariantCulture);
+        string text=DesignSend(connection,script);
         Map result;
         try{result=Json.Parse(text);}
         catch(FormatException){throw new InvalidOperationException(DesignProduct(connection.App)+" 返回了无法识别的内容："+text);}
@@ -246,9 +179,8 @@ function pickDoc(app,sel,withId){
     static Map DesignStatus(string app){
         bool running=false;
         try{running=Sys.Running(app=="ai"?"Illustrator":"InDesign");}catch(Exception){}
-        string registered=DesignRegisteredProgId(app);
         string product=DesignProduct(app);
-        if(registered==null)return new Map{{"app",app},{"product",product},{"registered",false},{"running",running},{"connected",false}};
+        if(!DesignInstalled(app))return new Map{{"app",app},{"product",product},{"registered",false},{"running",running},{"connected",false}};
         if(!running)return new Map{{"app",app},{"product",product},{"registered",true},{"running",false},{"connected",false}};
         DesignConnection connection=null;
         try{
@@ -265,7 +197,7 @@ try{
 }catch(e){}
 return j({version:String(app.version),documents:Number(app.documents.length),active:active});";
             var result=DesignRun(connection,body);
-            result["app"]=app;result["product"]=product;result["registered"]=true;result["running"]=true;result["connected"]=true;result["progId"]=connection.ProgId;
+            result["app"]=app;result["product"]=product;result["registered"]=true;result["running"]=true;result["connected"]=true;result[Sys.Mac?"application":"progId"]=connection.Target;
             return result;
         }finally{DesignRelease(connection);}
     }
@@ -317,7 +249,7 @@ return j({document:docInfo(d,app,true),textFrames:frames,overflowCount:overflowC
         string product=DesignProduct(app);
         DesignConnection connection=null;
         try{
-            connection=running&&!Sys.Mac?DesignConnect(app,false):null;
+            connection=running?DesignConnect(app,false):null;
             if(connection==null)return new Map{{"app",app},{"product",product},{"running",running},{"connected",false},{"count",0},{"documents",new List<object>()}};
             bool ai=app=="ai";
             var body=new StringBuilder();
