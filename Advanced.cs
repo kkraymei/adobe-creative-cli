@@ -8,7 +8,6 @@ using System.Runtime.InteropServices;
 using Map=System.Collections.Generic.Dictionary<string,object>;
 partial class Adobe {
     static readonly string Programs=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"Adobe");
-    static string MeDir {get{string exe=InstalledApp("me");return exe==null?null:Path.GetDirectoryName(exe);}}
     static string Br {get{return InstalledApp("br");}}
     const string ExtraHelp=@"
 adobe ps --backend uxp status|docs|layers|export ...   实验性 UXP 通道（仅 PS，默认仍为 cep）
@@ -344,9 +343,9 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         Need(CommandMap.TryGetValue(key,out def)&&def.Extra,"未知操作 "+key);
         if(key=="me.presets"){
             Need(!apply&&x.Length<=1,"me presets [名称]");
-            string meDir=MeDir;
-            if(meDir==null)throw new InvalidOperationException("找不到 Adobe Media Encoder 安装。");
-            var p=Directory.GetFiles(Path.Combine(meDir,"MediaIO","systempresets"),"*.epr",SearchOption.AllDirectories);
+            string meExe=InstalledApp("me");
+            if(meExe==null)throw new InvalidOperationException("找不到 Adobe Media Encoder 安装。");
+            var p=Directory.GetFiles(Sys.MediaEncoderPresets(meExe),"*.epr",SearchOption.AllDirectories);
             return new {presets=p.Where(f=>x.Length==0||Path.GetFileName(f).IndexOf(x[0],StringComparison.OrdinalIgnoreCase)>=0).OrderBy(f=>f).ToArray()};
         }
         if(key=="me.wait"){Need(!apply,"me wait 只读，不需要 --apply。");return MeWait(x);}
@@ -364,9 +363,9 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         if(key=="me.start")Need(x[0]=="all","必须明确指定 all。");
         if(key=="pr.volume"||key=="pr.audio-effect")Need(x[0].StartsWith("A"),"需要音频轨道，如 A1。");
         if(key=="pr.import-ae")Need(x[0].EndsWith(".aep",StringComparison.OrdinalIgnoreCase),"需要 .aep 工程。");
-        if(key=="br.status"&&Process.GetProcessesByName("Adobe Bridge").Length==0){
+        if(key=="br.status"&&!Sys.Running("Adobe Bridge")){
             string br=Br;
-            return new {installed=br!=null,running=false,version=br==null?null:FileVersionInfo.GetVersionInfo(br).FileVersion};
+            return new {installed=br!=null,running=false,version=Sys.AppVersion(br,false)};
         }
         if(key=="br.scan"){
             var files=Directory.GetFiles(x[0]);
@@ -378,7 +377,7 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
             // ShellExecute：Bridge 不继承本进程的标准输出，管道不会被它一直占住。
             string br=Br;
             if(br==null)throw new InvalidOperationException("找不到 Adobe Bridge 安装。");
-            using(var proc=Process.Start(new ProcessStartInfo(br,Quote(x[0])){UseShellExecute=true})){}
+            Sys.OpenWith(br,Quote(x[0]));
             return new {requested=x[0]};
         }
         if(app=="pdf")return Pdf(op,x,apply);
@@ -443,7 +442,7 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
                 if(line.Length>0&&!line.StartsWith("#"))items.Add(line);
             }
         }
-        var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seen=new HashSet<string>(Sys.Paths);
         var files=new List<string>();
         foreach(var item in items){
             Need(item.IndexOf('\0')<0,"清单含无效字符。");
@@ -468,14 +467,14 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
             else{Need(!a.StartsWith("--"),"未知选项 "+a);pos.Add(a);}
         }
         Need(pos.Count==(list==null?2:1),usage);
-        string output=Path.GetFullPath(pos[pos.Count-1]).TrimEnd('\\');
+        string output=Path.GetFullPath(pos[pos.Count-1]).TrimEnd(Path.DirectorySeparatorChar);
         Need(Directory.Exists(output),"输出文件夹不存在，请先创建。");
         string[] files;
         if(list==null){
-            string source=Path.GetFullPath(pos[0]).TrimEnd('\\');
+            string source=Path.GetFullPath(pos[0]).TrimEnd(Path.DirectorySeparatorChar);
             Need(Directory.Exists(source),"源文件夹不存在。");
-            Need(!String.Equals(source,output,StringComparison.OrdinalIgnoreCase),"输出文件夹不能与源文件夹相同。");
-            files=Directory.GetFiles(source).Where(f=>PsImages.Contains(Path.GetExtension(f).ToLowerInvariant())).OrderBy(f=>f,StringComparer.OrdinalIgnoreCase).ToArray();
+            Need(!Sys.SameFile(source,output),"输出文件夹不能与源文件夹相同。");
+            files=Directory.GetFiles(source).Where(f=>!Sys.Junk(f)&&PsImages.Contains(Path.GetExtension(f).ToLowerInvariant())).OrderBy(f=>f,StringComparer.OrdinalIgnoreCase).ToArray();
             Need(files.Length>0,"源文件夹里没有可打开的图像（"+String.Join(" ",PsImages)+"）。");
         }else{
             // 清单保持原顺序。逐个核对存在、格式，且不能位于输出文件夹。
@@ -484,11 +483,11 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
             Need(missing.Length==0,"清单中的文件不存在："+String.Join(", ",missing.Take(5)));
             var bad=files.Where(f=>!PsImages.Contains(Path.GetExtension(f).ToLowerInvariant())).Select(Path.GetFileName).ToArray();
             Need(bad.Length==0,"清单中有不支持的格式："+String.Join(", ",bad.Take(5)));
-            Need(!files.Any(f=>String.Equals(Path.GetDirectoryName(f).TrimEnd('\\'),output,StringComparison.OrdinalIgnoreCase)),"输出文件夹不能包含清单里的源文件。");
+            Need(!files.Any(f=>Sys.SameFile(Path.GetDirectoryName(f).TrimEnd(Path.DirectorySeparatorChar),output)),"输出文件夹不能包含清单里的源文件。");
         }
         Need(files.Length<=BatchLimit,"一次最多 "+BatchLimit+" 个文件，当前 "+files.Length+" 个，请分批。");
         var pairs=files.Select(f=>new {source=f,output=Path.Combine(output,Path.GetFileNameWithoutExtension(f)+"."+format)}).ToArray();
-        var dup=pairs.GroupBy(p=>p.output,StringComparer.OrdinalIgnoreCase).Where(g=>g.Count()>1).Select(g=>Path.GetFileName(g.Key)).ToArray();
+        var dup=pairs.GroupBy(p=>p.output,Sys.Paths).Where(g=>g.Count()>1).Select(g=>Path.GetFileName(g.Key)).ToArray();
         Need(dup.Length==0,"多个源文件会输出到同名文件："+String.Join(", ",dup.Take(5)));
         var exists=pairs.Where(p=>File.Exists(p.output)||Directory.Exists(p.output)).Select(p=>Path.GetFileName(p.output)).ToArray();
         Need(exists.Length==0,"输出文件已存在："+String.Join(", ",exists.Take(5))+(exists.Length>5?" 等 "+exists.Length+" 个":""));
@@ -501,7 +500,8 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
     }
     static object Pdf(string op,string[] x,bool apply){
         var type=Type.GetTypeFromProgID("AcroExch.PDDoc");
-        if(op=="status")return new {registered=type!=null,running=Process.GetProcessesByName("Acrobat").Length>0};
+        if(op=="status")return new {registered=type!=null,running=Sys.Running("Acrobat")};
+        Need(!Sys.Mac,"macOS 版还不能操作 PDF。");
         Need(type!=null,"Acrobat PDDoc unavailable.");
         dynamic source=Activator.CreateInstance(type);
         bool opened=false;

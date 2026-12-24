@@ -54,7 +54,7 @@ partial class Adobe {
         AuNeed(applyCount<=1,"--apply 只能出现一次。");bool apply=applyCount==1;if(apply)a.Remove("--apply");
         if(op=="status"||op=="documents"){
             AuNeed(!apply&&a.Count==0,op+" 是只读查询，不接受 --apply 或额外参数。");
-            if(op=="status"&&Process.GetProcessesByName("Adobe Audition").Length==0)return new {running=false};
+            if(op=="status"&&!Sys.Running("Adobe Audition"))return new {running=false};
             Map r=AuBridge(op,null);r["running"]=true;
             if(op=="status"&&!r.ContainsKey("documents")&&r.ContainsKey("active")){
                 var list=new List<object>();if(r["active"] is Map)list.Add(r["active"]);r["documents"]=list;
@@ -69,7 +69,7 @@ partial class Adobe {
             AuNeed(a.Count>0,"adobe au open <文件>... [--apply]");
             var files=new List<string>();
             foreach(string raw in a){AuNeed(!raw.StartsWith("--"),"未知选项 "+raw);string p=Path.GetFullPath(raw);AuNeedInput(p,AuOpenExtensions,"打开");files.Add(p);}
-            files=files.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            files=files.Distinct(Sys.Paths).ToList();
             if(!apply)return new {preview=true,action="open",files};
             Map r=AuBridge("open",files[0],files.ToArray());
             r["requested"]=files;return r;

@@ -194,7 +194,7 @@ partial class Adobe {
             if(!info.Exists||stableSince>=0){
                 try{dialog.Watch(now,true,true);}catch(HostDialogException e){throw DialogError(e);}
             }
-            bool meRunning=Process.GetProcessesByName("Adobe Media Encoder").Length>0;
+            bool meRunning=Sys.Running("Adobe Media Encoder");
             if(meRunning)meAbsentSince=-1;else if(meAbsentSince<0)meAbsentSince=now;
             if(meAbsentSince>=0&&now-meAbsentSince>=60000)
                 throw new InvalidOperationException("Media Encoder 已连续 60 秒未运行，成片仍未写完："+file+(lastError!=null?"（"+lastError+"）":""));
@@ -301,9 +301,8 @@ partial class Adobe {
         var job=new Map{{"id",id},{"command",argv.Cast<object>().ToList()},{"key",key},{"created",DateTime.UtcNow.ToString("o")},
             {"cwd",Environment.CurrentDirectory},{"cancellable",CancellableCommands.Contains(key)}};
         JobWrite(Path.Combine(dir,"job.json"),job);
-        // ShellExecute 不继承本进程的句柄：调用方读本命令的输出时不会等到任务结束。窗口隐藏，不抢焦点。
-        var psi=new ProcessStartInfo(Self,"job run "+id){UseShellExecute=true,WindowStyle=ProcessWindowStyle.Hidden,WorkingDirectory=Environment.CurrentDirectory};
-        using(var p=Process.Start(psi)){
+        // 不继承本进程的句柄：调用方读本命令的输出时不会等到任务结束。窗口隐藏，不抢焦点。
+        using(var p=Sys.StartDetached(Self,"job run "+id,Environment.CurrentDirectory)){
             job["runnerPid"]=p.Id;job["runnerStart"]=ProcessStartTicks(p);
         }
         JobWrite(Path.Combine(dir,"job.json"),job);
@@ -427,7 +426,7 @@ partial class Adobe {
             Need(true.Equals(Json.Get(state,"cancellable")),"该任务在宿主内执行，无法安全取消：已认领的任务会继续运行，强行停止等待还可能留下稍后被执行的请求。请在宿主界面中处理，或用 adobe job wait 等它结束。");
             var job=JobRead(Path.Combine(JobDir(id),"job.json"));
             foreach(var pair in new[]{new[]{"runnerPid","runnerStart"},new[]{"childPid","childStart"}})
-                if(JobProcessAlive(job,pair[0],pair[1]))AeRenderKillTree(Convert.ToInt32(job[pair[0]]));
+                if(JobProcessAlive(job,pair[0],pair[1]))Sys.KillTree(Convert.ToInt32(job[pair[0]]));
             string resultPath=Path.Combine(JobDir(id),"result.json");
             if(!File.Exists(resultPath))JobWrite(resultPath,new Map{{"id",id},{"status","cancelled"},{"exit",1},
                 {"finished",DateTime.UtcNow.ToString("o")},{"note","已终止任务进程树。暂存文件由命令自身清理；若有残留，按命令说明检查输出目录。"}});

@@ -8,9 +8,7 @@ partial class Adobe {
     static void LoadLocalUxp(int timeoutMs){
         string dir=Path.Combine(ProgramDir(),"Uxp","Loader");
         string node=File.ReadAllText(Path.Combine(dir,"node.path")).Trim();
-        Need(node.Length>3 && node[1]==':' && node[2]=='\\' &&
-             Path.GetFileName(node).Equals("node.exe",StringComparison.OrdinalIgnoreCase) &&
-             new DriveInfo(node.Substring(0,3)).DriveType==DriveType.Fixed && File.Exists(node),
+        Need(Sys.IsLocalProgram(node,"node"),
              @"请更新 Uxp\Loader\node.path 中的本机 Node.js 路径。");
         var info=new ProcessStartInfo(node,"load.mjs --load"){
             WorkingDirectory=dir,UseShellExecute=false,CreateNoWindow=true,

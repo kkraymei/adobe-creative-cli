@@ -1,11 +1,8 @@
 using System;
 using System.Linq;
 using System.IO;
-using System.Drawing;
-using System.Drawing.Imaging;
 using System.Collections;
 using System.Collections.Generic;
-using System.Runtime.InteropServices;
 using Map=System.Collections.Generic.Dictionary<string,object>;
 
 internal class Photo {
@@ -34,26 +31,12 @@ internal class Photo {
         return photo;
     }
     Photo(string encoded,bool inspectOnly){
-        byte[] bytes=Convert.FromBase64String(encoded);
-        using(var input=new MemoryStream(bytes))
-        using(var bmp=new Bitmap(input)){
-            w=bmp.Width;h=bmp.Height;
-            if(!inspectOnly)pixels=new double[checked(w*h)];
-            var data=bmp.LockBits(new Rectangle(0,0,w,h),ImageLockMode.ReadOnly,PixelFormat.Format24bppRgb);
-            try{
-                var row=new byte[3*w];
-                for(int y=0;y<h;y++){
-                    Marshal.Copy(IntPtr.Add(data.Scan0,y*data.Stride),row,0,row.Length);
-                    if(white && Array.Exists(row,c=>c!=255))white=false;
-                    if(inspectOnly){
-                        if(!white)break;
-                        continue;
-                    }
-                    for(int x=0,i=0;x<w;x++,i+=3)
-                        pixels[y*w+x]=0.2126*row[i+2]+0.7152*row[i+1]+0.0722*row[i];
-                }
-            }finally{bmp.UnlockBits(data);}
-        }
+        byte[] bgr=Sys.DecodeBgr(Convert.FromBase64String(encoded),out w,out h);
+        white=!Array.Exists(bgr,c=>c!=255);
+        if(inspectOnly)return;
+        pixels=new double[w*h];
+        for(int p=0,i=0;p<pixels.Length;p++,i+=3)
+            pixels[p]=0.2126*bgr[i+2]+0.7152*bgr[i+1]+0.0722*bgr[i];
     }
     internal static void InspectPreviews(string action,Map result){
         if(action!="get_photo_previews" && action!="get_photo_preview")return;

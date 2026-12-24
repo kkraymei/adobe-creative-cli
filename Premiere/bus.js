@@ -3,7 +3,8 @@ const api=window.__adobe_cep__,fs=window.cep.fs;
 const env=JSON.parse(api.getHostEnvironment());
 const ids={PPRO:"pr",AEFT:"ae",AME:"me",KBRG:"br",PHXS:"ps",PHSP:"ps",AUDT:"au",AUDITION:"au"};
 const host=ids[env.appId]||ids[env.appName];
-function folder(k){return decodeURI(api.getSystemPath(k)).replace(/^file:\/+/, '').replace(/\\/g,'/');}
+// file:///C:/x 去掉三个斜杠，file:///Users/x 只去掉两个：Mac 路径开头的 / 不能丢。
+function folder(k){return decodeURI(api.getSystemPath(k)).replace(/^file:\/+(?=[A-Za-z]:)/, '').replace(/^file:\/\/(?=\/)/, '').replace(/\\/g,'/');}
 const base=folder('userData')+'/AdobeCLI/',root=base+host+'-',info=document.getElementById('info');
 let busy=false;
 info.textContent='Adobe CLI 2 · '+host;

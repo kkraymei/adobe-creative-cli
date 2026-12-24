@@ -29,8 +29,8 @@ internal static partial class Plans {
         if(File.Exists(source))return new List<string>{source};
         Check(Directory.Exists(source),"找不到导入路径: "+source);
         return Directory.EnumerateFiles(source,"*",SearchOption.AllDirectories)
-            .Where(f=>ImportExtensions.Contains(Path.GetExtension(f).ToLowerInvariant()))
-            .OrderBy(f=>f,StringComparer.OrdinalIgnoreCase).ToList();
+            .Where(f=>!Sys.Junk(f)&&ImportExtensions.Contains(Path.GetExtension(f).ToLowerInvariant()))
+            .OrderBy(f=>f,Sys.Paths).ToList();
     }
 
     // --files: one path per line (# comments), or the JSON result of an earlier command (outputs/files/paths);
@@ -50,7 +50,7 @@ internal static partial class Plans {
                 if(s.Length>0&&!s.StartsWith("#"))files.Add(s);
             }
         }
-        files=files.Select(f=>Path.GetFullPath(f)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        files=files.Select(f=>Path.GetFullPath(f)).Distinct(Sys.Paths).ToList();
         Check(files.Count>0,"清单为空: "+list);
         var missing=files.Where(f=>!File.Exists(f)).Select(Path.GetFileName).Take(5).ToList();
         Check(missing.Count==0,"清单中的文件不存在: "+String.Join(", ",missing));
@@ -60,11 +60,11 @@ internal static partial class Plans {
     // import_photos takes a whole folder, so a list is accepted only when it is exactly that folder's photos.
     // This keeps an import of fresh outputs from also pulling in older files left beside them.
     internal static string FolderOfList(List<string> files){
-        var dirs=files.Select(f=>Path.GetDirectoryName(f).TrimEnd('\\')).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var dirs=files.Select(f=>Path.GetDirectoryName(f).TrimEnd(Path.DirectorySeparatorChar)).Distinct(Sys.Paths).ToList();
         Check(dirs.Count==1,"清单中的文件须在同一个文件夹里，现在分布在 "+dirs.Count+" 个文件夹。");
         var bad=files.Where(f=>!ImportExtensions.Contains(Path.GetExtension(f).ToLowerInvariant())).Select(Path.GetFileName).Take(5).ToList();
         Check(bad.Count==0,"Lightroom 不导入这些文件: "+String.Join(", ",bad));
-        var extra=ImportFiles(dirs[0]).Where(f=>!files.Contains(f,StringComparer.OrdinalIgnoreCase)).Select(Path.GetFileName).ToList();
+        var extra=ImportFiles(dirs[0]).Where(f=>!files.Contains(f,Sys.Paths)).Select(Path.GetFileName).ToList();
         Check(extra.Count==0,"文件夹 "+dirs[0]+" 里还有清单之外的照片（"+String.Join(", ",extra.Take(5))+(extra.Count>5?" 等 "+extra.Count+" 个":"")+
             "），导入会一并带入，未生成计划。请让成品输出到一个新的空文件夹。");
         return dirs[0];
@@ -109,7 +109,7 @@ internal static partial class Plans {
     }
 
     internal static int CreateImport(string file,string source,string collection,Bridge lr){
-        source=Path.GetFullPath(source).TrimEnd('\\');
+        source=Path.GetFullPath(source).TrimEnd(Path.DirectorySeparatorChar);
         var files=ImportFiles(source);
         Check(files.Count>0,"导入路径中没有可导入的照片: "+source);
         Check(files.Count<=3000,"单个计划最多 3000 张，请拆分。");
@@ -152,8 +152,8 @@ internal static partial class Plans {
 
     // name -> id for the planned files, per folder. A folder Lightroom does not know yet resolves nothing.
     static Dictionary<string,string> ResolveImported(Bridge lr,IEnumerable<string> files,string catalog){
-        var found=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
-        foreach(var g in files.GroupBy(f=>Path.GetDirectoryName(f),StringComparer.OrdinalIgnoreCase)){
+        var found=new Dictionary<string,string>(Sys.Paths);
+        foreach(var g in files.GroupBy(f=>Path.GetDirectoryName(f),Sys.Paths)){
             Map r;
             try{r=lr.Call("resolve_photo_ids",new Map{{"file_names",g.Select(Path.GetFileName).ToList()},{"folder_path",g.Key}},catalog);}
             catch(HostDialogException){throw;} // 弹窗文字里可能也有“文件夹”，不能当成没找到
@@ -166,7 +166,7 @@ internal static partial class Plans {
             if(resolved==null)continue;
             foreach(var f in g){
                 object id;
-                var hit=resolved.FirstOrDefault(kv=>String.Equals(kv.Key,Path.GetFileName(f),StringComparison.OrdinalIgnoreCase));
+                var hit=resolved.FirstOrDefault(kv=>Sys.Paths.Equals(kv.Key,Path.GetFileName(f)));
                 if(hit.Key!=null&&(id=hit.Value)!=null)found[f]=Id(id);
             }
         }
@@ -181,7 +181,7 @@ internal static partial class Plans {
         string source=(string)p["source_path"];
         // The folder must hold exactly the planned files, unchanged: import_photos takes the whole folder.
         var now=ImportFiles(source);
-        Check(now.SequenceEqual(files,StringComparer.OrdinalIgnoreCase),"导入路径中的文件与计划不符（有增减），未执行。请重新生成计划。");
+        Check(now.SequenceEqual(files,Sys.Paths),"导入路径中的文件与计划不符（有增减），未执行。请重新生成计划。");
         var changed=Items(plan).Where(it=>Approval.HashFile((string)it["path"])!=(string)it["sha256"]).Select(it=>(string)it["filename"]).ToList();
         Check(changed.Count==0,"计划生成后这些文件已被修改，未执行: "+String.Join(",",changed.Take(20)));
         using(var lr=new Bridge(seconds)){

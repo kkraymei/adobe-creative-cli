@@ -22,11 +22,9 @@ internal sealed class HostBusyException : IOException { public HostBusyException
 // Holds off idle sleep, including Modern Standby after the screen turns off; the display may still turn off.
 // Windows ties the request to the thread that made it: create and dispose on the thread that runs the operation.
 internal sealed class KeepAwake : IDisposable {
-    const uint Continuous = 0x80000000, SystemRequired = 0x00000001;
-    [DllImport("kernel32")] static extern uint SetThreadExecutionState(uint flags);
     readonly uint previous;
-    public KeepAwake() { previous = SetThreadExecutionState(Continuous | SystemRequired); }
-    public void Dispose() { SetThreadExecutionState(Continuous | previous); }
+    public KeepAwake() { previous = Sys.HoldAwake(); }
+    public void Dispose() { Sys.ReleaseAwake(previous); }
 }
 
 // On battery, Windows drops the KeepAwake request 5 minutes after the sleep timeout and freezes the command until someone wakes the computer.
@@ -38,7 +36,8 @@ internal static class BatteryNote {
     static readonly object Gate = new object();
     static Timer timer;
     static bool OnBattery() { PowerStatus s; return GetSystemPowerStatus(out s) && s.AcLine == 0; }
-    public static void Start() { timer = new Timer(Look, null, FirstMs, EveryMs); }
+    // macOS honours the request on battery too, so there is nothing to say there.
+    public static void Start() { if (!Sys.Mac) timer = new Timer(Look, null, FirstMs, EveryMs); }
     static void Look(object state) {
         lock (Gate) {
             if (timer == null || !OnBattery()) return;

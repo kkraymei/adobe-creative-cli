@@ -11,8 +11,6 @@ internal sealed class Bridge:IDisposable {
     static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".config","lrccli");
     const string HostProcess="Lightroom";
     const int Protocol=2,HostCheckMs=5000;
-    [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint period);
-    [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint period);
     readonly int timeout;
     FileStream guard;
     string session;
@@ -32,7 +30,7 @@ internal sealed class Bridge:IDisposable {
         session=current;
         try{guard=new FileStream(Path.Combine(Root,"client.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);}
         catch(IOException){throw new HostBusyException("另一个 lr 命令仍在执行，本命令没有发送。请等它结束后再试。");}
-        fineTimer=timeBeginPeriod(1)==0;
+        fineTimer=Sys.FineTimer();
     }
     static Map Unwrap(object result){return result as Map ?? new Map{{"result",result}};}
     // catalog: the plugin refuses to run the action unless this catalog is still open.
@@ -69,13 +67,13 @@ internal sealed class Bridge:IDisposable {
         if(Directory.GetFiles(Root,"*.running").Length>0)throw new HostBusyException("Lightroom 仍在处理上一个请求，本命令没有发送。请等它完成后再试；若 Lightroom 已崩溃或重启过，按 Lightroom\\HANDOFF.md“故障与回退”处理残留的 *.running。");
         var clock=Stopwatch.StartNew();
         File.WriteAllText(temp,Json.Encode(request),new UTF8Encoding(false));
-        File.Move(temp,pending);
+        Sys.MoveNew(temp,pending);
         bool lightroomChecked=false;long hostCheck=HostCheckMs;
         try {
             while(clock.Elapsed.TotalSeconds<wait){
                 if(!lightroomChecked && clock.Elapsed.TotalSeconds>1.5 && File.Exists(pending)){
                     lightroomChecked=true;
-                    if(Process.GetProcessesByName(HostProcess).Length==0)throw new NoReplyException("LRCCli plugin is offline",!Withdraw(pending,temp));
+                    if(!Sys.Running(HostProcess))throw new NoReplyException("LRCCli plugin is offline",!Withdraw(pending,temp));
                 }
                 if(File.Exists(reply) && !File.Exists(Path.Combine(Root,id+".running"))){
                     var line=File.ReadAllText(reply);
@@ -91,7 +89,7 @@ internal sealed class Bridge:IDisposable {
                 // A long wait must not outlive Lightroom: once it has exited, no reply will come.
                 if(clock.ElapsedMilliseconds>hostCheck && !File.Exists(pending)){
                     hostCheck=clock.ElapsedMilliseconds+HostCheckMs;
-                    if(Process.GetProcessesByName(HostProcess).Length==0 && !File.Exists(reply))
+                    if(!Sys.Running(HostProcess) && !File.Exists(reply))
                         throw new NoReplyException("Lightroom 在执行期间退出了，结果未知。",true);
                 }
                 if(clock.ElapsedMilliseconds>1000&&!File.Exists(reply))dialog.Watch(clock.ElapsedMilliseconds,!File.Exists(pending),!File.Exists(pending));
@@ -106,12 +104,12 @@ internal sealed class Bridge:IDisposable {
     }
     // Takes back a request the plugin has not claimed. The plugin claims by renaming the same file, so only one side wins.
     static bool Withdraw(string pending,string temp){
-        try{File.Move(pending,temp);}catch(IOException){return false;}
+        try{Sys.MoveNew(pending,temp);}catch(IOException){return false;}
         File.Delete(temp);
         return true;
     }
     public void Dispose(){
         if(guard!=null)guard.Dispose();
-        if(fineTimer){timeEndPeriod(1);fineTimer=false;}
+        if(fineTimer){Sys.EndFineTimer();fineTimer=false;}
     }
 }
