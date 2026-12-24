@@ -699,7 +699,10 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         return argv.Contains("--apply")||argv.Length>1&&(argv[0]=="flow"||argv[0]=="me"&&argv[1]=="wait");
     }
     [STAThread] static int Main(string[] argv){
-        using(HoldsAwake(argv)?new KeepAwake():null)return Run(argv);
+        bool hold=HoldsAwake(argv);
+        // Flow 的子步骤不重复提醒，由 Flow 自己提醒一次。
+        if(hold&&Environment.GetEnvironmentVariable("ADOBE_FLOW_CHILD")!="1")BatteryNote.Start();
+        using(hold?new KeepAwake():null)return Run(argv);
     }
     static int Run(string[] argv){
         Console.OutputEncoding=new UTF8Encoding(false);
@@ -787,6 +790,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
             string stage=ErrorStage(e);
             if(stage!=null)error["stage"]=stage;
             if(e.Data!=null&&e.Data.Contains(InteractionKey)){error["interaction"]=e.Data[InteractionKey];error["maxInteraction"]=e.Data[MaxInteractionKey];}
+            BatteryNote.Stop();
             Console.Error.WriteLine(Json.Encode(error));return e is ArgumentException?2:1;
         }
     }
