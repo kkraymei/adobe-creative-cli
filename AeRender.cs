@@ -29,7 +29,7 @@ adobe ae aerender <工程.aep> <合成名> <新文件.mp4|.mov> [--start 帧] [-
         string custom=Environment.GetEnvironmentVariable("ADOBE_AERENDER");
         if(!String.IsNullOrEmpty(custom))return custom;
         string ae=InstalledApp("ae");
-        return ae==null?null:Path.Combine(Path.GetDirectoryName(ae),"aerender.exe");
+        return ae==null?null:Sys.AeRender(ae);
     }
 
     sealed class AeRenderJob {
@@ -107,7 +107,7 @@ adobe ae aerender <工程.aep> <合成名> <新文件.mp4|.mov> [--start 帧] [-
             return new {preview=true,action="aerender",installed,aerender=exe,project=job.Project,comp=job.Comp,output=job.Output,
                 start=job.Start,end=job.End,mfr=job.Mfr,timeoutSec=job.TimeoutSec,args=AeRenderArgs(job,job.Output,null)};
         }
-        if(!installed)throw new InvalidOperationException("找不到 aerender.exe，请确认已安装 After Effects，或设置 ADOBE_AERENDER。");
+        if(!installed)throw new InvalidOperationException("找不到 aerender，请确认已安装 After Effects，或设置 ADOBE_AERENDER。");
         Directory.CreateDirectory(Root);
         string id=Guid.NewGuid().ToString("N");
         string ext=Path.GetExtension(job.Output);
@@ -154,7 +154,7 @@ adobe ae aerender <工程.aep> <合成名> <新文件.mp4|.mov> [--start 帧] [-
             e.Data[RetryStagingKey]=actual;e.Data[AeRenderLogKey]=log;
             throw e;
         }
-        try{File.Move(actual,final);}
+        try{Sys.MoveNew(actual,final);}
         catch(Exception ex){
             if(!(ex is IOException||ex is UnauthorizedAccessException))throw;
             var e=RetryMark(new IOException("无法提交到目标路径，请检查暂存文件 "+actual+"："+ex.Message,ex),false,true,"staging-commit-failed");
@@ -213,7 +213,7 @@ adobe ae aerender <工程.aep> <合成名> <新文件.mp4|.mov> [--start 帧] [-
         string full;
         try{full=Path.GetFullPath(declared);}catch(Exception){return null;}
         string id=Path.GetFileNameWithoutExtension(staging).Substring("adobecli-render-".Length);
-        bool sameDir=String.Equals(Path.GetDirectoryName(full),Path.GetDirectoryName(staging),StringComparison.OrdinalIgnoreCase);
+        bool sameDir=Sys.SameFile(Path.GetDirectoryName(full),Path.GetDirectoryName(staging));
         return sameDir&&Path.GetFileName(full).IndexOf(id,StringComparison.OrdinalIgnoreCase)>=0?full:null;
     }
 
@@ -253,14 +253,6 @@ adobe ae aerender <工程.aep> <合成名> <新文件.mp4|.mov> [--start 帧] [-
         if(!moov)return "缺少 moov（索引未写入，渲染可能未完成）";
         if(!mdat)return "缺少 mdat（没有媒体数据）";
         return null;
-    }
-
-    static void AeRenderKillTree(int pid){
-        try{
-            using(var k=Process.Start(new ProcessStartInfo("taskkill.exe","/PID "+pid.ToString(CultureInfo.InvariantCulture)+" /T /F"){
-                UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true}))
-                k.WaitForExit(15000);
-        }catch(Exception){}
     }
 
     static string AeRenderTail(string text){

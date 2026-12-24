@@ -17,7 +17,7 @@ using Map=System.Collections.Generic.Dictionary<string,object>;
 
 partial class Adobe {
     internal const string Version=Product.Version;
-    const string Help="Adobe CLI "+Version+@" · Windows
+    const string Help="Adobe CLI "+Version+" · "+Sys.Name+@"
   adobe doctor                        检查应用与命令路径
   adobe commands [--level 等级]       列出命令交互分级 headless|host|launch|human
                                       设 ADOBE_MAX_INTERACTION=等级 可拒绝超出上限的命令
@@ -96,6 +96,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
     static extern int GetFinalPathNameByHandleW(Microsoft.Win32.SafeHandles.SafeFileHandle file,StringBuilder path,int capacity,int flags);
     // The folder adobe.exe really is in. BaseDirectory is the link's folder when started through a symbolic link, such as the WinGet one.
     static string ProgramDir(){
+        if(Sys.Mac)return Path.GetDirectoryName(Self);
         string home=AppDomain.CurrentDomain.BaseDirectory;
         try{
             var real=new StringBuilder(32768);
@@ -128,6 +129,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
     // Photoshop 保存失败时可能先显示原生模态提示，ExtendScript 在提示关闭前不会返回。
     // 只点击消息正文明确包含本次唯一暂存文件前缀的 PSDialogBox 的确认按钮，不关闭其他对话框。
     static bool TryDismissPsExportError(string staging){
+        if(Sys.Mac)return false; // 尚未实现；见 Mac\HostDialog.cs
         const string prefix=".adobecli-export-";
         string name=Path.GetFileName(staging??"");
         if(!name.StartsWith(prefix,StringComparison.OrdinalIgnoreCase)||name.Length<prefix.Length+8)return false;
@@ -168,7 +170,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
             occupied.Data[RetryStagingKey]=staging;
             throw occupied;
         }
-        try{File.Move(staging,finalPath);}
+        try{Sys.MoveNew(staging,finalPath);}
         catch(Exception e){
             if(!(e is IOException || e is UnauthorizedAccessException))throw;
             IOException failure=new IOException("无法提交到目标路径，请检查暂存文件 "+staging+"："+e.Message,e);
@@ -224,7 +226,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
     static bool PsBridgeReady(){
         DateTime stamp=File.GetLastWriteTimeUtc(Path.Combine(Root,"ps-ready"));
         if((DateTime.UtcNow-stamp).TotalSeconds>6)return false;
-        foreach(var p in Process.GetProcessesByName("Photoshop")){
+        foreach(var p in Sys.Processes("Photoshop")){
             using(p){
                 try{if(p.StartTime.ToUniversalTime()<=stamp)return true;}
                 catch(InvalidOperationException){} // 重启期间旧进程可能已经退出
@@ -265,8 +267,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         while(true){
             try{return new FileStream(path,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);}
             catch(IOException e){
-                int code=e.HResult&0xffff;
-                if(code!=32&&code!=33)throw; // 只等共享冲突；磁盘或权限错误立即报告
+                if(!Sys.InUse(e))throw; // 只等共享冲突；磁盘或权限错误立即报告
                 if(clock.ElapsedMilliseconds>=AppLockWaitMs)
                     throw RetryMark(new IOException("另一条 "+name+" 命令仍在执行（"+name+".lock），已等待 "+(AppLockWaitMs/1000)+" 秒；本命令没有发出，请稍后重试。",e),true,false,"app-busy");
             }
@@ -290,6 +291,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         try{Dialog(module).Gate();}catch(HostDialogException e){throw DialogError(e);}
     }
     static bool BridgeBlocked(){
+        if(Sys.Mac)return false;
         foreach(var p in Process.GetProcessesByName("Adobe Bridge")){
             using(p){
                 var hwnd=p.MainWindowHandle;
@@ -354,7 +356,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         // 原子撤回未认领的请求，成功返回 true。返回 false 时：blocked 为空表示已被认领，否则归属不明，请求仍记在本进程名下。
         public bool Withdraw(out Exception blocked){
             blocked=null;
-            try{File.Move(Input,Withdrawn);Owned=false;ownsWithdrawn=true;return true;}
+            try{Sys.MoveNew(Input,Withdrawn);Owned=false;ownsWithdrawn=true;return true;}
             catch(FileNotFoundException){MarkClaimed();}
             catch(DirectoryNotFoundException){MarkClaimed();}
             catch(IOException e){blocked=e;}
@@ -414,6 +416,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         return !PsBridgeReady();
     }
     static void SubmitScript(HostRequest request,object q){
+        if(String.IsNullOrEmpty(Ps))throw new InvalidOperationException("找不到 Photoshop 安装。"); // 先查，否则会留下没人执行的脚本文件
         using(var reader=new StreamReader(typeof(Adobe).Assembly.GetManifestResourceStream("Photoshop.jsx"))){
             string jsx=reader.ReadToEnd().Replace("/*OUTPUT*/",Literal(request.Output.Replace('\\','/'))).Replace("/*REQUEST*/",Literal(q));
             request.Owned=true;
@@ -421,8 +424,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         }
         // 用 ShellExecute 启动，Photoshop 不继承本进程的标准输出。否则 PS 冷启动后一直握着管道，
         // `adobe ps ... | 下一条命令` 或 adobe flow 会等到 PS 退出才结束。
-        if(String.IsNullOrEmpty(Ps))throw new InvalidOperationException("找不到 Photoshop 安装。");
-        using(Process.Start(new ProcessStartInfo(Ps,Quote(request.Input)){UseShellExecute=true})){}
+        Sys.OpenWith(Ps,Quote(request.Input));
     }
     static void SubmitMailbox(HostRequest request,object q){
         string module=request.Module;
@@ -431,7 +433,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         string stale=CepStale(module);
         if(stale!=null)throw RetryMark(new TimeoutException(stale),false,false,"heartbeat-stale");
         File.WriteAllText(request.Pending,Json.Encode(q),new UTF8Encoding(false));
-        File.Move(request.Pending,request.Input);
+        Sys.MoveNew(request.Pending,request.Input);
         request.Owned=true;
     }
     static int ReplySeconds(string action,int claimSeconds){
@@ -457,7 +459,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
             }
             if(!checkedProcess&&clock.ElapsedMilliseconds>1500&&File.Exists(request.Input)){
                 checkedProcess=true;
-                Need(Process.GetProcessesByName(HostProcess(module)).Length>0,"请先打开 "+module+"。");
+                Need(Sys.Running(HostProcess(module)),"请先打开 "+module+"。");
             }
             if(module=="br"&&clock.ElapsedMilliseconds>=nextBridgeCheck&&File.Exists(request.Input)){
                 nextBridgeCheck=clock.ElapsedMilliseconds+2000;
@@ -539,7 +541,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         string list=TakeOption(a,"--files","adobe pr import 文件... [--files 清单|-]");
         if(list!=null)files.AddRange(ReadFileList(list));
         foreach(var f in a){Need(!f.StartsWith("--")&&!String.IsNullOrWhiteSpace(f),"未知选项 "+f);files.Add(Path.GetFullPath(f));}
-        files=files.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        files=files.Distinct(Sys.Paths).ToList();
         Need(files.Count>0,"需要至少一个媒体文件。");
         Need(files.Count<=ImportLimit,"一次最多导入 "+ImportLimit+" 个文件，请分批。");
         var missing=files.Where(f=>!File.Exists(f)).Select(Path.GetFileName).ToArray();
@@ -607,8 +609,10 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         u=u.Substring(5);
         if(u.StartsWith("//localhost/",StringComparison.OrdinalIgnoreCase))u=u.Substring(11);
         else if(u.StartsWith("///"))u=u.Substring(2);
+        else if(u.StartsWith("//")&&Sys.Mac)return null; // 其他主机上的文件；网络盘在 Mac 上是 /Volumes 下的普通路径
         else if(u.StartsWith("//"))return Uri.UnescapeDataString("\\\\"+u.Substring(2).Replace('/','\\'));// UNC
         u=Uri.UnescapeDataString(u);
+        if(Sys.Mac)return u;
         if(System.Text.RegularExpressions.Regex.IsMatch(u,@"^/[A-Za-z]:"))u=u.Substring(1);
         return u.Replace('/','\\');
     }
@@ -630,7 +634,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         foreach(var url in doc.Root.Descendants("pathurl").Select(e=>(string)e)){
             var local=MediaPathFromUrl(url??"");
             if(local==null){unsupported.Add(url);continue;}
-            if(!media.Contains(local,StringComparer.OrdinalIgnoreCase))media.Add(local);
+            if(!media.Contains(local,Sys.Paths))media.Add(local);
         }
         Need(unsupported.Count==0,"只支持本地 file: 路径的素材："+String.Join(", ",unsupported.Take(3)));
         var missing=media.Where(f=>!File.Exists(f)).ToList();
@@ -698,6 +702,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
     static bool HoldsAwake(string[] argv){
         return argv.Contains("--apply")||argv.Length>1&&(argv[0]=="flow"||argv[0]=="me"&&argv[1]=="wait");
     }
+    static string CepBus{get{return Path.Combine(Path.GetDirectoryName(Root),"Adobe","CEP","extensions","io.github.kkraymei.adobecli","bus.js");}}
     [STAThread] static int Main(string[] argv){
         bool hold=HoldsAwake(argv);
         // Flow 的子步骤不重复提醒，由 Flow 自己提醒一次。
@@ -722,7 +727,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
                 if(argv.Skip(1).Any(a=>a=="--backends")){
                     Need(argv.Length==2,"adobe doctor [--backends]");
                     Console.WriteLine(Json.Encode(new {version=Version,backends=new Map{
-                        {"cep",new {installed=File.Exists(Path.Combine(Root,@"..\Adobe\CEP\extensions\io.github.kkraymei.adobecli\bus.js")),photoshopReady=PsBridgeReady()}},
+                        {"cep",new {installed=File.Exists(CepBus),photoshopReady=PsBridgeReady()}},
                         {"uxp",UxpHealth()}}}));
                     return 0;
                 }
@@ -731,9 +736,9 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
                     au=installed.Contains("au"),
                     ai=Type.GetTypeFromProgID("Illustrator.Application")!=null,
                     id=Type.GetTypeFromProgID("InDesign.Application")!=null,
-                    acr=File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFiles),@"Adobe\Plug-Ins\CC\File Formats\Camera Raw.8bi")),
+                    acr=Sys.Mac?true.Equals(RawDetect()["installed"]):File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFiles),@"Adobe\Plug-Ins\CC\File Formats\Camera Raw.8bi")),
                     lr=installed.Contains("lr"),ps=installed.Contains("ps"),pr=installed.Contains("pr"),
-                    ae=installed.Contains("ae"),me=installed.Contains("me"),br=installed.Contains("br"),pdf=Type.GetTypeFromProgID("AcroExch.PDDoc")!=null,premiereBridge=File.Exists(Path.Combine(Root,@"..\Adobe\CEP\extensions\io.github.kkraymei.adobecli\bus.js"))}));
+                    ae=installed.Contains("ae"),me=installed.Contains("me"),br=installed.Contains("br"),pdf=Type.GetTypeFromProgID("AcroExch.PDDoc")!=null,premiereBridge=File.Exists(CepBus)}));
                 return 0;
             }
             if(app=="uxp")return UxpCommand(argv.Skip(1).ToArray());

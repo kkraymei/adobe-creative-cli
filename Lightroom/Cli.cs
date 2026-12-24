@@ -198,14 +198,11 @@ internal static partial class Cli {
         var file=new FileInfo(files[0]);
         if((file.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException("拒绝验证重解析点。");
         report["output_path"]=file.FullName;
-        using(var stream=file.OpenRead())
-        using(var image=System.Drawing.Image.FromStream(stream,false,true)){
-            var expected=format=="jpeg"?System.Drawing.Imaging.ImageFormat.Jpeg:System.Drawing.Imaging.ImageFormat.Png;
-            if(image.RawFormat.Guid!=expected.Guid)throw new IOException("导出格式不符。");
-            using(var decoded=new System.Drawing.Bitmap(image)){
-                report["width"]=decoded.Width;
-                report["height"]=decoded.Height;
-            }
+        using(var stream=file.OpenRead()){
+            int width,height;
+            if(Sys.InspectImage(stream,out width,out height)!=(format=="jpeg"?"jpeg":"png"))throw new IOException("导出格式不符。");
+            report["width"]=width;
+            report["height"]=height;
             report["bytes"]=stream.Length;
             report["file_verified"]=true;
         }
@@ -222,7 +219,7 @@ internal static partial class Cli {
         End(o);
         Check(planFile==null || !apply,"--plan 只生成计划，不能与 --apply 同用。");
         if(planFile!=null) return Plans.CreateImport(planFile,source,collection,lr);
-        var full=Path.GetFullPath(source).TrimEnd('\\');
+        var full=Path.GetFullPath(source).TrimEnd(Path.DirectorySeparatorChar);
         var files=Plans.ImportFiles(full);
         var args=new Map{{"source_path",full}};
         if(collection!=null) args["collection_name"]=collection;

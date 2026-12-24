@@ -121,7 +121,7 @@ open 需要已安装 Camera Raw；实际打开 RAW 后请在 Camera Raw 中确�
             Need(outFile.EndsWith(".xmp",StringComparison.OrdinalIgnoreCase),"输出文件需要使用 .xmp 扩展名。");
             Need(Directory.Exists(Path.GetDirectoryName(outFile)),"输出目录不存在："+Path.GetDirectoryName(outFile));
             Need(!File.Exists(outFile)&&!Directory.Exists(outFile),"输出文件已存在，拒绝覆盖："+outFile);
-            Need(!String.Equals(outFile,input,StringComparison.OrdinalIgnoreCase)&&(from==null||!String.Equals(outFile,RawPath(from,"--from 文件"),StringComparison.OrdinalIgnoreCase)),"输出文件不能是输入文件。");
+            Need(!Sys.SameFile(outFile,input)&&(from==null||!Sys.SameFile(outFile,RawPath(from,"--from 文件"))),"输出文件不能是输入文件。");
         }else outFile=RawNextXmp(input);
 
         bool generated=!target.Found;
@@ -153,46 +153,45 @@ open 需要已安装 Camera Raw；实际打开 RAW 后请在 Camera Raw 中确�
         var dirs=new List<string>();
         string env=Environment.GetEnvironmentVariable("ADOBE_ACR_PLUGIN");
         Action<string> addDir=delegate(string d){if(!String.IsNullOrWhiteSpace(d)&&!dirs.Contains(d,StringComparer.OrdinalIgnoreCase))dirs.Add(d);};
-        addDir(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFiles),@"Adobe\Plug-Ins\CC\File Formats"));
+        foreach(string shared in Sys.SharedFolders())if(!String.IsNullOrEmpty(shared))addDir(Path.Combine(shared,"Adobe","Plug-Ins","CC","File Formats"));
         string pf=Environment.GetEnvironmentVariable("ProgramFiles"),pf86=Environment.GetEnvironmentVariable("ProgramFiles(x86)");
-        addDir(Path.Combine(pf==null?"":pf,@"Common Files\Adobe\Plug-Ins\CC\File Formats"));
+        if(!String.IsNullOrEmpty(pf))addDir(Path.Combine(pf,@"Common Files\Adobe\Plug-Ins\CC\File Formats"));
         if(!String.IsNullOrEmpty(pf86))addDir(Path.Combine(pf86,@"Common Files\Adobe\Plug-Ins\CC\File Formats"));
         string adobe=Path.Combine(pf==null?"":pf,"Adobe");
         try{
-            if(Directory.Exists(adobe))foreach(string d in Directory.GetDirectories(adobe,"Adobe Photoshop*")){
+            if(!Sys.Mac&&Directory.Exists(adobe))foreach(string d in Directory.GetDirectories(adobe,"Adobe Photoshop*")){
                 addDir(Path.Combine(d,@"Plug-ins\File Formats"));addDir(Path.Combine(d,@"Plug-ins"));addDir(Path.Combine(d,@"Required\Plug-ins\File Formats"));
             }
         }catch(IOException){}catch(UnauthorizedAccessException){}
-        addDir(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),@"Adobe\CameraRaw\Plug-ins"));
+        addDir(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"Adobe","CameraRaw","Plug-ins"));
         var candidates=new List<string>();
         if(!String.IsNullOrWhiteSpace(env))candidates.Add(env);
         foreach(string d in dirs){
             try{
                 if(!Directory.Exists(d))continue;
-                foreach(string f in Directory.GetFiles(d)){
+                foreach(string f in Sys.Mac?Directory.GetFileSystemEntries(d):Directory.GetFiles(d)){ // Mac 上插件是文件夹形式的包
                     string n=Path.GetFileName(f).Replace(" ","").Replace("-","");
-                    string ext=Path.GetExtension(f).ToLowerInvariant();
-                    if(n.IndexOf("cameraraw",StringComparison.OrdinalIgnoreCase)>=0&&(ext==".8bi"||ext==".8ba"||ext==".dll"))candidates.Add(f);
+                    if(n.IndexOf("cameraraw",StringComparison.OrdinalIgnoreCase)>=0&&Sys.IsCameraRaw(f))candidates.Add(f);
                 }
             }catch(IOException){}catch(UnauthorizedAccessException){}
         }
-        string direct=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFiles),@"Adobe\Plug-Ins\CC\File Formats\Camera Raw.8bi");
-        candidates.Insert(0,direct);
+        candidates.Insert(0,Path.Combine(Sys.SharedFolders()[0],"Adobe","Plug-Ins","CC","File Formats",Sys.Mac?"Camera Raw.plugin":"Camera Raw.8bi"));
         var plugins=new List<object>();var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);string best="",version=null,product=null;
         foreach(string c in candidates){
             if(String.IsNullOrWhiteSpace(c))continue;
             string full;try{full=Path.GetFullPath(c);}catch(Exception){continue;}
-            if(!seen.Add(full)||!File.Exists(full))continue;
+            if(!seen.Add(full)||!File.Exists(full)&&!(Sys.Mac&&Directory.Exists(full)))continue;
             string fv=null,pv=null;long size=0;
-            try{var fi=new FileInfo(full);size=fi.Length;var vi=FileVersionInfo.GetVersionInfo(full);fv=vi.FileVersion;pv=vi.ProductVersion;}catch(Exception){}
+            if(File.Exists(full))size=new FileInfo(full).Length;
+            fv=Sys.AppVersion(full,false);pv=Sys.AppVersion(full,true);
             plugins.Add(new {path=full,version=fv,productVersion=pv,size=size});
             if(best==""){best=full;version=fv??"";product=pv??"";}
         }
         string norm=System.Text.RegularExpressions.Regex.Match(version??"",@"\d+(?:\.\d+){0,3}").Value;
         
         var versions=String.IsNullOrEmpty(norm)?new string[0]:new[]{norm};
-        string prefs=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),@"Adobe\CameraRaw");
-        bool ps=File.Exists(Ps);int running=0;try{running=Process.GetProcessesByName("Photoshop").Length;}catch(Exception){}
+        string prefs=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"Adobe","CameraRaw");
+        bool ps=File.Exists(Ps);int running=0;try{running=Sys.Running("Photoshop")?1:0;}catch(Exception){}
         var m=new Map();
         m["installed"]=plugins.Count>0;m["plugin"]=best==""?null:best;m["version"]=version;m["productVersion"]=product;m["plugins"]=plugins;
         m["versions"]=versions;m["preferences"]=Directory.Exists(prefs)?prefs:null;m["photoshop"]=new Map{{"installed",ps},{"running",running>0},{"path",Ps}};return m;
@@ -308,7 +307,7 @@ open 需要已安装 Camera Raw；实际打开 RAW 后请在 Camera Raw 中确�
                 }))doc.Save(writer);
             }catch{stream.Dispose();File.Delete(temp);throw;}
         }
-        try{File.Move(temp,output);}finally{File.Delete(temp);}
+        try{Sys.MoveNew(temp,output);}finally{File.Delete(temp);}
     }
 }
 

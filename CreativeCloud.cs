@@ -22,9 +22,10 @@ partial class Adobe {
     static DateTime? CcStarted(CcApp app){
         if(app.Path==null)return null;
         DateTime? start=null;
-        foreach(var p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(app.Exe))){
+        foreach(var p in Process.GetProcessesByName(app.Exe.EndsWith(".exe",StringComparison.OrdinalIgnoreCase)?Path.GetFileNameWithoutExtension(app.Exe):app.Exe)){
             using(p)try{
-                if(String.Equals(p.MainModule.FileName,app.Path,StringComparison.OrdinalIgnoreCase)){
+                var main=p.MainModule; // macOS 上无权查看的进程为 null
+                if(main!=null&&Sys.SameFile(main.FileName,app.Path)){
                     var t=p.StartTime.ToUniversalTime();
                     if(!start.HasValue||t<start.Value)start=t;
                 }
@@ -48,17 +49,6 @@ partial class Adobe {
             }
         }
         return row;
-    }
-
-    static FileVersionInfo CcFileVersion(string path){
-        if(path==null)return null;
-        try{return FileVersionInfo.GetVersionInfo(path);}catch(Exception){return null;}
-    }
-
-    static string CcText(FileVersionInfo info,bool product){
-        if(info==null)return null;
-        string text=product?info.ProductVersion:info.FileVersion;
-        return String.IsNullOrWhiteSpace(text)?null:text.Trim();
     }
 
     // Readiness is a purely local, read-only heartbeat check. No process probes or host requests.
@@ -111,8 +101,8 @@ partial class Adobe {
         var rows=new List<object>();
         var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string appData=Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-        string common=Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFiles);
-        string commonx=Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFilesX86);
+        string[] shared=Sys.SharedFolders();
+        string common=shared[0],commonx=shared.Length>1?shared[1]:null;
         var uxpRoots=new List<string>();
         if(!String.IsNullOrEmpty(appData)){
             CcAddRoot(uxpRoots,Path.Combine(appData,"Adobe","UXP","Plugins","External"));
@@ -185,8 +175,7 @@ partial class Adobe {
             Need(rest.Count==0,"用法：adobe cc versions");
             var rows=new List<object>();int installed=0;
             foreach(CcApp app in CcApps()){
-                FileVersionInfo info=CcFileVersion(app.Path);
-                string fileVersion=CcText(info,false),productVersion=CcText(info,true);
+                string fileVersion=Sys.AppVersion(app.Path,false),productVersion=Sys.AppVersion(app.Path,true);
                 string version=productVersion??fileVersion;
                 if(app.Path!=null)installed++;
                 rows.Add(new {id=app.Id,exe=app.Exe,path=app.Path,installed=app.Path!=null,version,fileVersion,productVersion});
@@ -199,8 +188,7 @@ partial class Adobe {
             CcApp[] apps=CcApps();
             CcApp cc=apps.First(a=>a.Id=="cc");
 
-            FileVersionInfo info=CcFileVersion(cc.Path);
-            string ccVersion=CcText(info,true)??CcText(info,false);
+            string ccVersion=Sys.AppVersion(cc.Path,true)??Sys.AppVersion(cc.Path,false);
             var issues=new List<string>();
             foreach(var a in apps)if(a.Path==null)issues.Add("未找到 "+a.Exe);
             int installed=apps.Count(a=>a.Path!=null),running=apps.Count(CcRunning);
@@ -279,9 +267,7 @@ partial class Adobe {
             foreach(CcApp app in wanted){
                 if(CcRunning(app)){skipped.Add(app.Id);continue;}
                 try{
-                    using(Process p=Process.Start(new ProcessStartInfo{FileName=app.Path,WorkingDirectory=System.IO.Path.GetDirectoryName(app.Path),UseShellExecute=true})){
-                        launched.Add(new {id=app.Id,exe=app.Exe,path=app.Path,pid=p==null?0:p.Id});
-                    }
+                    launched.Add(new {id=app.Id,exe=app.Exe,path=app.Path,pid=Sys.Launch(app.Path)});
                 }catch(Exception e){
                     throw new InvalidOperationException("启动 "+app.Id+" 失败："+e.Message+(launched.Count>0?"；此前已启动 "+launched.Count+" 个应用。":""),e);
                 }

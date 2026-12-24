@@ -82,7 +82,7 @@ partial class Adobe {
                     if(IsWindowVisible(h)&&GetWindowTextW(h,title,title.Capacity)>0&&run.Windows.Count<5)run.Windows.Add(title.ToString());
                     return true;
                 },IntPtr.Zero);
-                AeRenderKillTree(pi.pid);
+                Sys.KillTree(pi.pid);
                 WaitForSingleObject(pi.process,30000);
             }else{
                 GetExitCodeProcess(pi.process,out run.Exit);

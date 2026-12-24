@@ -55,15 +55,16 @@ new、text、export 默认为预览，只校验参数并返回 preview=true；�
     }
 
     static DesignConnection DesignConnect(string app,bool launch){
+        Need(!Sys.Mac,"macOS 版还不能操作 "+DesignProduct(app)+"。");
         var ids=DesignProgIds(app);
         foreach(var id in ids){
             try{
-                var active=Marshal.GetActiveObject(id);
+                var active=Sys.ActiveObject(id);
                 if(active!=null)return new DesignConnection{App=app,Instance=active,ProgId=id};
             }catch(Exception){}
         }
         // InDesign 2026 可能未在 ROT 中登记，进程存在时重新获取单实例 COM 接口。
-        if(!launch&&(app!="id"||Process.GetProcessesByName("InDesign").Length==0))return null;
+        if(!launch&&(app!="id"||!Sys.Running("InDesign")))return null;
         Exception last=null;
         foreach(var id in ids){
             var type=Type.GetTypeFromProgID(id);
@@ -244,7 +245,7 @@ function pickDoc(app,sel,withId){
 
     static Map DesignStatus(string app){
         bool running=false;
-        try{running=Process.GetProcessesByName(app=="ai"?"Illustrator":"InDesign").Length>0;}catch(Exception){}
+        try{running=Sys.Running(app=="ai"?"Illustrator":"InDesign");}catch(Exception){}
         string registered=DesignRegisteredProgId(app);
         string product=DesignProduct(app);
         if(registered==null)return new Map{{"app",app},{"product",product},{"registered",false},{"running",running},{"connected",false}};
@@ -312,11 +313,11 @@ return j({document:docInfo(d,app,true),textFrames:frames,overflowCount:overflowC
 
     static Map DesignDocuments(string app){
         bool running=false;
-        try{running=Process.GetProcessesByName(app=="ai"?"Illustrator":"InDesign").Length>0;}catch(Exception){}
+        try{running=Sys.Running(app=="ai"?"Illustrator":"InDesign");}catch(Exception){}
         string product=DesignProduct(app);
         DesignConnection connection=null;
         try{
-            connection=running?DesignConnect(app,false):null;
+            connection=running&&!Sys.Mac?DesignConnect(app,false):null;
             if(connection==null)return new Map{{"app",app},{"product",product},{"running",running},{"connected",false},{"count",0},{"documents",new List<object>()}};
             bool ai=app=="ai";
             var body=new StringBuilder();

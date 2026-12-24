@@ -74,7 +74,7 @@ partial class Adobe {
         Need(!File.Exists(full)&&!Directory.Exists(full),"输出文件已存在："+full);
         string dir=Path.GetDirectoryName(full);
         Need(!String.IsNullOrEmpty(dir)&&Directory.Exists(dir),"输出目录不存在："+dir);
-        foreach(string input in inputs)Need(!String.Equals(full,input,StringComparison.OrdinalIgnoreCase),"输出文件不能覆盖输入文件："+full);
+        foreach(string input in inputs)Need(!Sys.SameFile(full,input),"输出文件不能覆盖输入文件："+full);
         return full;
     }
 
@@ -145,6 +145,7 @@ partial class Adobe {
     }
 
     static Type PdfPlusComType(){
+        Need(!Sys.Mac,"macOS 版还不能操作 PDF。");
         Type type=Type.GetTypeFromProgID("AcroExch.PDDoc");
         Need(type!=null,"找不到 Acrobat Pro 的 AcroExch.PDDoc COM 组件，请确认已安装 Acrobat Pro。");
         return type;
@@ -192,7 +193,7 @@ partial class Adobe {
         try{
             Need((bool)((dynamic)doc).Save(1,temp),"Acrobat 保存 PDF 失败："+output);
             ((dynamic)doc).Close();
-            File.Move(temp,output);
+            Sys.MoveNew(temp,output);
         }finally{if(File.Exists(temp))File.Delete(temp);}
     }
 
@@ -272,7 +273,7 @@ partial class Adobe {
         if(ranges!=null){
             foreach(var r in ranges){
                 string target=Path.Combine(outDir,PdfPlusSegmentName(prefix,r.Start,r.End));
-                Need(!String.Equals(target,input,StringComparison.OrdinalIgnoreCase),"拆分输出不能覆盖输入文件："+target);
+                Need(!Sys.SameFile(target,input),"拆分输出不能覆盖输入文件："+target);
                 Need(!File.Exists(target)&&!Directory.Exists(target),"输出文件已存在："+target);
             }
         }
