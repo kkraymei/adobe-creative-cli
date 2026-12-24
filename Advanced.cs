@@ -55,7 +55,7 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         public readonly CommandFlow Flow;
         public readonly string Backend;
         // false：只读本地文件，不发宿主请求，不占应用锁（me wait 可等一小时，期间其他 me 命令要能用）。
-        // 不能由 Flow==Offline 推出：acr write 会写文件，ai artboards 会连 COM。
+        // 不能由 Flow==Offline 推出：acr write 会写文件，ai artboards 会连接宿主。
         public readonly bool Locks;
         public CommandDef(string args,bool extra,CommandFlow flow,string backend,bool locks){Args=args;Extra=extra;Flow=flow;Backend=backend;Locks=locks;}
     }
@@ -157,8 +157,8 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
     static readonly Dictionary<string,string> InteractionNotes=new Dictionary<string,string>(StringComparer.Ordinal){
         {"acr.open","通过 Photoshop 打开原片，Camera Raw 可能弹出显影对话框，需要人确认。"},
         {"br.open","Bridge 未运行时会启动它，可能出现「是否载入启动脚本」提示；已运行时会把 Bridge 窗口带到前台。"},
-        {"ai.new","Illustrator 未运行时由 COM 启动；已运行时按 host 处理。"},
-        {"id.new","InDesign 未运行时由 COM 启动；已运行时按 host 处理。"},
+        {"ai.new","Illustrator 未运行时自动启动；已运行时按 host 处理。"},
+        {"id.new","InDesign 未运行时自动启动；已运行时按 host 处理。"},
         {"cc.launch","--apply 启动 Adobe 程序，会抢焦点。"},
         {"ae.aerender","独立 aerender 进程，无窗口。"},
         {"pr.encode","--apply 时 Media Encoder 未运行会由 Premiere 启动它（launch）；已运行时按 host 处理。"},

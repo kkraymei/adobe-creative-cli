@@ -738,8 +738,8 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
                 var installed=new HashSet<string>(CcApps().Where(a=>a.Path!=null).Select(a=>a.Id));
                 Console.WriteLine(Json.Encode(new {version=Version,
                     au=installed.Contains("au"),
-                    ai=Type.GetTypeFromProgID("Illustrator.Application")!=null,
-                    id=Type.GetTypeFromProgID("InDesign.Application")!=null,
+                    ai=DesignInstalled("ai"),
+                    id=DesignInstalled("id"),
                     acr=Sys.Mac?true.Equals(RawDetect()["installed"]):File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFiles),@"Adobe\Plug-Ins\CC\File Formats\Camera Raw.8bi")),
                     lr=installed.Contains("lr"),ps=installed.Contains("ps"),pr=installed.Contains("pr"),
                     ae=installed.Contains("ae"),me=installed.Contains("me"),br=installed.Contains("br"),pdf=Type.GetTypeFromProgID("AcroExch.PDDoc")!=null,premiereBridge=File.Exists(CepBus)}));

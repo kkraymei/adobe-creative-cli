@@ -50,9 +50,6 @@ internal static class Sys {
         return Process.Start(new ProcessStartInfo(exe,arguments){UseShellExecute=true,WindowStyle=ProcessWindowStyle.Hidden,WorkingDirectory=cwd});
     }
 
-    // COM。macOS 没有 COM，返回 null。
-    public static object ActiveObject(string progId){return Marshal.GetActiveObject(progId);}
-
     // 应用文件的版本，读不到时为 null。
     public static string AppVersion(string app,bool product){
         if(app==null)return null;

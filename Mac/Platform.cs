@@ -85,7 +85,7 @@ internal static class Sys {
     }
 
     // X.app/Contents/MacOS/X -> X.app；不在应用包里时原样返回。
-    static string Bundle(string app){
+    internal static string Bundle(string app){
         string contents=Path.GetDirectoryName(Path.GetDirectoryName(app)??"");
         string bundle=Path.GetFileName(contents)=="Contents"?Path.GetDirectoryName(contents):null;
         return bundle!=null&&bundle.EndsWith(".app",StringComparison.OrdinalIgnoreCase)?bundle:null;
@@ -115,8 +115,6 @@ internal static class Sys {
     public static Process StartDetached(string exe,string arguments,string cwd){
         return Process.Start(new ProcessStartInfo("/bin/sh","-c \"trap '' HUP; exec \\\"$0\\\" \\\"$@\\\" </dev/null >/dev/null 2>&1\" \""+exe+"\" "+arguments){UseShellExecute=false,WorkingDirectory=cwd});
     }
-
-    public static object ActiveObject(string progId){return null;}
 
     public static string AppVersion(string app,bool product){
         string bundle=app==null?null:Directory.Exists(app)?app:Bundle(app);
