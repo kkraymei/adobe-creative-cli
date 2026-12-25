@@ -26,6 +26,7 @@ partial class Adobe {
   adobe cc list | versions | status | plugins | doctor
   adobe cc ready 应用... [--timeout 毫秒]  等待 CEP 心跳
   adobe cc launch 应用...             默认预览，--apply 启动，应用可能联网
+  adobe update [--check|--rollback|--auto|--json|--yes]   检查、升级或回滚 CLI
   adobe lr <原有 lr 参数>             例如 adobe lr status
   adobe ps status | docs | layers     当前文档、文档清单、图层树
   adobe ps open <文件>
@@ -687,7 +688,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         if(!apply)return new {preview=true,action=op,value=v,width,target=status};
         return Call(ps,op,v,doc,width,Field(status,"path"),Field(status,"sequenceId"));
     }
-    static string AllHelp {get{return String.Join(Environment.NewLine,Help+ExtraHelp+AeRenderHelp,DesignHelp,AudioHelp,RawHelp,PdfPlusHelp,IedtHelp);}}
+    static string AllHelp {get{return String.Join(Environment.NewLine,Help+ExtraHelp+AeRenderHelp,DesignHelp,AudioHelp,RawHelp,PdfPlusHelp,IedtHelp,UpdateHelp);}}
     static object Dispatch(string app,string[] av){
         switch(app){
             case "iedt":return Iedt(app,av);
@@ -719,10 +720,13 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
     static int Run(string[] argv){
         Console.OutputEncoding=new UTF8Encoding(false);
         try{
+            if(argv.Length==2&&argv[0]=="help"&&argv[1]=="update"){Console.WriteLine(UpdateHelp);return 0;}
             if(argv.Length==0||argv[0]=="--help"||argv[0]=="help"||argv[0]=="-h"){Console.WriteLine(AllHelp);return 0;}
             string app=argv[0];
+            if(app=="update")return UpdateCommand(argv.Skip(1).ToArray());
             if(app=="--version"){Console.WriteLine(Version);return 0;}
             if(app=="commands"){Console.WriteLine(Json.Encode(CommandsListing(argv.Skip(1).ToArray())));return 0;}
+            TryAutoUpdate(argv);
             if(app=="lr"){GuardInteraction("lr",argv.Skip(1).ToArray());return Lightroom(argv.Skip(1).ToArray());}
             if(app=="cc"){
                 if(argv.Length==1||argv[1]=="--help"){Console.WriteLine(AllHelp);return 0;}

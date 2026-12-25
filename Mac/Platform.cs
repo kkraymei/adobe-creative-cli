@@ -125,7 +125,7 @@ internal static class Sys {
     public static string MediaEncoderPresets(string app){return Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(app)),"MediaIO","systempresets");}
     public static string[] SharedFolders(){return new[]{"/Library/Application Support"};}
     public static bool IsCameraRaw(string file){return Path.GetExtension(file).ToLowerInvariant()==".plugin";}
-    // IedtAdapter.cs 须与 IEDT 项目的副本相同，它只认 Windows 的 ..\IEDT\iedt.exe，所以在这里找与本项目并列的 Mac 版。
+    // IedtAdapter.cs 须与 IEDT 项目的副本相同，它只找 Windows 的 iedt.exe，所以在这里找与本项目并列的 Mac 版。
     public static string DefaultIedt(string programDir){
         string parent=Path.GetDirectoryName(programDir);
         return parent==null?null:new[]{"sony-imaging-edge-cli","IEDT"}.Select(d=>Path.Combine(parent,d,"iedt")).FirstOrDefault(File.Exists);
