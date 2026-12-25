@@ -742,7 +742,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
                     id=DesignInstalled("id"),
                     acr=Sys.Mac?true.Equals(RawDetect()["installed"]):File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFiles),@"Adobe\Plug-Ins\CC\File Formats\Camera Raw.8bi")),
                     lr=installed.Contains("lr"),ps=installed.Contains("ps"),pr=installed.Contains("pr"),
-                    ae=installed.Contains("ae"),me=installed.Contains("me"),br=installed.Contains("br"),pdf=Type.GetTypeFromProgID("AcroExch.PDDoc")!=null,premiereBridge=File.Exists(CepBus)}));
+                    ae=installed.Contains("ae"),me=installed.Contains("me"),br=installed.Contains("br"),pdf=PdfDocType()!=null,premiereBridge=File.Exists(CepBus)}));
                 return 0;
             }
             if(app=="uxp")return UxpCommand(argv.Skip(1).ToArray());

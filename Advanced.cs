@@ -170,7 +170,7 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         {"lr.import","原位导入文件或文件夹（--path），或 --files 清单（须恰为所在文件夹的全部照片）；AI 与脚本用 --plan 生成计划，批准后 adobe lr apply，回滚从目录移除本次新导入的照片。"},
         {"lr.approve","由人在交互终端核对差异并输入摘要前 6 位；或在用户于对话中批准该计划后，由 AI 加 --code 摘要前6位 记录。"},
         {"lr.apply","--apply 执行已批准的计划：漂移检查、快照、写入、回读校验，只能执行一次；不带 --apply 只读批准状态。"},
-        {"pdf","通过 Acrobat IAC 在后台处理，不打开文档窗口；焦点行为尚未逐项实测。"},
+        {"pdf","Windows 通过 Acrobat IAC 在后台处理，不打开文档窗口，焦点行为尚未逐项实测；macOS 用系统的 PDFKit，不启动任何软件。"},
         {"ps","Photoshop CEP 未就绪时，普通 ps 命令会以 JSX 方式启动 Photoshop（launch）；ADOBE_MAX_INTERACTION 低于 launch 或在 Flow 中时禁止这种启动。"}
     };
     static string InteractionNote(string key){
@@ -499,9 +499,8 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         return Call(true,"batch","","",0,"","","ps",args.ToArray());
     }
     static object Pdf(string op,string[] x,bool apply){
-        var type=Type.GetTypeFromProgID("AcroExch.PDDoc");
-        if(op=="status")return new {registered=type!=null,running=Sys.Running("Acrobat")};
-        Need(!Sys.Mac,"macOS 版还不能操作 PDF。");
+        var type=PdfDocType();
+        if(op=="status")return new {registered=type!=null,running=Sys.Running("Acrobat"),engine=PdfEngine};
         Need(type!=null,"Acrobat PDDoc unavailable.");
         dynamic source=Activator.CreateInstance(type);
         bool opened=false;
@@ -517,7 +516,7 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
                 Need(dst.Create()&&dst.InsertPages(-1,source,start-1,end-start+1,0),"PDF 提取失败。");
                 Need(!File.Exists(x[3])&&dst.Save(1,x[3]),"PDF 保存失败。");
                 return new {file=x[3],pages=dst.GetNumPages(),outputs=new[]{x[3]}};
-            }finally{dst.Close();Marshal.FinalReleaseComObject(dst);}
-        }finally{if(opened)source.Close();Marshal.FinalReleaseComObject(source);}
+            }finally{dst.Close();PdfRelease(dst);}
+        }finally{if(opened)source.Close();PdfRelease(source);}
     }
 }
