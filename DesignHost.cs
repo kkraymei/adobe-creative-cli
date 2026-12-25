@@ -3,8 +3,16 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.InteropServices;
 
-// 与 Illustrator、InDesign 的连接：Windows 通过 COM。macOS 用 Mac\DesignHost.cs，成员必须一致。
+// 与 Illustrator、InDesign 的连接，以及 Photoshop 的 JSX 启动：Windows 通过 COM 和打开文件。macOS 用 Mac\DesignHost.cs，成员必须一致。
 partial class Adobe {
+    // CEP 扩展未就绪时让 Photoshop 执行一个 JSX 文件，结果由脚本写入响应文件。这里无从得知是否送达，只能等响应。
+    sealed class PsScript:IDisposable {
+        public const string Hint="";
+        public PsScript(string file){Sys.OpenWith(Ps,Quote(file));}
+        public void Check(){}
+        public void Dispose(){}
+    }
+
     sealed class DesignConnection {
         public string App;
         public object Instance;

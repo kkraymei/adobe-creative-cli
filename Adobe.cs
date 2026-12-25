@@ -345,6 +345,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         public readonly bool Script;
         public bool Owned;       // 请求文件由本进程写出，且尚未被认领或撤回
         public bool ClaimSeen;   // 已确认扩展取走了请求
+        public PsScript Sent;    // 以 JSX 启动时的发送过程
         bool ownsWithdrawn;
         public HostRequest(string module,bool script){
             Module=module;Script=script;Id=Guid.NewGuid().ToString("N");
@@ -365,6 +366,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         }
         public void Cleanup(){
             Exception blocked;
+            if(Sent!=null)Sent.Dispose(); // 先停发送，再删脚本：没送到的请求不会在之后执行
             if(Owned){if(Script)HostDeleteFile(Input);else Withdraw(out blocked);}
             if(ownsWithdrawn)HostDeleteFile(Withdrawn);
             HostDeleteFile(Output);
@@ -424,7 +426,7 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         }
         // 用 ShellExecute 启动，Photoshop 不继承本进程的标准输出。否则 PS 冷启动后一直握着管道，
         // `adobe ps ... | 下一条命令` 或 adobe flow 会等到 PS 退出才结束。
-        Sys.OpenWith(Ps,Quote(request.Input));
+        request.Sent=new PsScript(request.Input);
     }
     static void SubmitMailbox(HostRequest request,object q){
         string module=request.Module;
@@ -474,11 +476,12 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
             if(!script)CheckClaim(request,claimSeconds,clock,ref nextBeatCheck);
             Map reply=ReadReply(request);
             if(reply!=null)return reply;
+            if(request.Sent!=null)request.Sent.Check();
             Thread.Sleep(15);
         }
         bool claimed=!script&&(request.ClaimSeen||!File.Exists(request.Input));
         if(dialog!=null)try{dialog.AtTimeout(script||claimed);}catch(HostDialogException e){throw DialogError(e);}
-        throw RetryMark(new TimeoutException(ps?"Photoshop 未回复，请检查对话框。":"应用未回复，请检查弹窗或在扩展菜单打开 Adobe CLI。"),false,claimed,"delivery-timeout");
+        throw RetryMark(new TimeoutException(ps?"Photoshop 未回复，请检查对话框。"+(script?PsScript.Hint:""):"应用未回复，请检查弹窗或在扩展菜单打开 Adobe CLI。"),false,claimed,"delivery-timeout");
     }
     // 请求仍未被认领时检查两件事，任一成立就原子撤回并立即失败；撤回时发现已被认领则继续等响应。
     static void CheckClaim(HostRequest request,int claimSeconds,Stopwatch clock,ref long nextBeatCheck){
