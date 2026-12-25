@@ -358,7 +358,7 @@ internal static partial class Cli {
         } catch(HostBusyException e) {
             Fail(e.Message,e); return 1;
         } catch(Exception e) {
-            Fail(e.GetBaseException().Message+" 请确认 Lightroom Classic 已打开目录，增效工具管理器中 LRCCli 2 已启动。",e);
+            Fail(e.GetBaseException().Message+" 请确认 Lightroom Classic 已打开目录，增效工具管理器中 LRCCli 1.0.0 已启动。",e);
             return 1;
         }
     }

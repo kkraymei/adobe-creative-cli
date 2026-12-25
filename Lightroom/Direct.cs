@@ -26,7 +26,7 @@ internal sealed class Bridge:IDisposable {
         Map worker=File.Exists(info)?Json.Parse(File.ReadAllText(info)):null;
         var current=File.ReadAllText(sessionFile).Trim();
         if(worker==null || !current.Equals(Json.Get(worker,"session")) || !Equals(Protocol,Json.Get(worker,"protocol")))
-            throw new IOException("LRCCli 插件版本过旧或未重载，请在增效工具管理器中重新载入 LRCCli 2。");
+            throw new IOException("LRCCli 插件版本过旧或未重载，请在增效工具管理器中重新载入 LRCCli 1.0.0。");
         session=current;
         try{guard=new FileStream(Path.Combine(Root,"client.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);}
         catch(IOException){throw new HostBusyException("另一个 lr 命令仍在执行，本命令没有发送。请等它结束后再试。");}
@@ -64,7 +64,7 @@ internal sealed class Bridge:IDisposable {
         if(catalog!=null)request["catalog"]=catalog;
         string pending=Path.Combine(Root,"request"), temp=Path.Combine(Root,id+".tmp"), reply=Path.Combine(Root,id+".result");
         if(File.Exists(pending))throw new IOException("Pending request; check LRCCli plugin.");
-        if(Directory.GetFiles(Root,"*.running").Length>0)throw new HostBusyException("Lightroom 仍在处理上一个请求，本命令没有发送。请等它完成后再试；若 Lightroom 已崩溃或重启过，按 Lightroom\\HANDOFF.md“故障与回退”处理残留的 *.running。");
+        if(Directory.GetFiles(Root,"*.running").Length>0)throw new HostBusyException("Lightroom 仍在处理上一个请求，本命令没有发送。请等它完成后再试；若 Lightroom 已崩溃或重启过，按 Lightroom\\README.md“故障处理”处理残留的 *.running。");
         var clock=Stopwatch.StartNew();
         File.WriteAllText(temp,Json.Encode(request),new UTF8Encoding(false));
         Sys.MoveNew(temp,pending);

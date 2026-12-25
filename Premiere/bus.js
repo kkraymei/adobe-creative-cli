@@ -7,7 +7,7 @@ const host=ids[env.appId]||ids[env.appName];
 function folder(k){return decodeURI(api.getSystemPath(k)).replace(/^file:\/+(?=[A-Za-z]:)/, '').replace(/^file:\/\/(?=\/)/, '').replace(/\\/g,'/');}
 const base=folder('userData')+'/AdobeCLI/',root=base+host+'-',info=document.getElementById('info');
 let busy=false;
-info.textContent='Adobe CLI 2 · '+host;
+info.textContent='Adobe CLI 1.0.0 · '+host;
 // 宿主脚本只从磁盘读一次。首次调用时定义到 ExtendScript 全局，之后只传参数，免去每次重新解析约 13 KB 源码。
 // 全局名带源码哈希，扩展更新后不会调用引擎里残留的旧版本。
 let src=null,fn='';
@@ -60,5 +60,5 @@ function start(){
 }
 // Premiere 的 Dynamic Link 和 aerender 会在后台另起一个没有界面的 AE，它同样加载本扩展。
 // 只让带界面的 AE 收命令、写心跳，否则请求会随机落到后台那个空工程里。
-if(host==='ae')api.evalScript('app.isUISuppressed',v=>{if(v!=='true')start();else info.textContent='Adobe CLI 2 · ae (background)';});
+if(host==='ae')api.evalScript('app.isUISuppressed',v=>{if(v!=='true')start();else info.textContent='Adobe CLI 1.0.0 · ae (background)';});
 else start();

@@ -9,7 +9,7 @@ using System.Text;
 using System.Threading;
 using Map = System.Collections.Generic.Dictionary<string, object>;
 
-internal static class Product { public const string Version = "2.3.3"; }
+internal static class Product { public const string Version = "1.0.0"; }
 
 // No answer within the time limit. Delivered: Lightroom took the request, so the work may still go on or be done.
 internal sealed class NoReplyException : TimeoutException {
