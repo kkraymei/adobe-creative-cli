@@ -3,10 +3,9 @@ using System.IO;
 using System.Linq;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Runtime.InteropServices;
 
 partial class Adobe {
-    const string PdfPlusHelp = @"PDF 实用操作（Acrobat Pro COM，默认只预览，追加 --apply 才写入文件）
+    const string PdfPlusHelp = @"PDF 实用操作（Windows 需要 Acrobat Pro，macOS 用系统自带的 PDFKit；默认只预览，追加 --apply 才写入文件）
   adobe pdf merge <输出.pdf> <输入1.pdf> <输入2.pdf>... [--files 清单|-]
       按顺序合并多个 PDF；清单可为每行一个路径，或上一条命令的 JSON。
   adobe pdf split <输入.pdf> <已有输出目录> [--every N | --ranges 范围] [--prefix 文件名前缀]
@@ -145,8 +144,7 @@ partial class Adobe {
     }
 
     static Type PdfPlusComType(){
-        Need(!Sys.Mac,"macOS 版还不能操作 PDF。");
-        Type type=Type.GetTypeFromProgID("AcroExch.PDDoc");
+        Type type=PdfDocType();
         Need(type!=null,"找不到 Acrobat Pro 的 AcroExch.PDDoc COM 组件，请确认已安装 Acrobat Pro。");
         return type;
     }
@@ -155,7 +153,7 @@ partial class Adobe {
         object doc=null;
         try{
             doc=Activator.CreateInstance(type);
-            Need((bool)((dynamic)doc).Create(),"Acrobat 无法新建 PDF 文档。");
+            Need((bool)((dynamic)doc).Create(),PdfEngine+" 无法新建 PDF 文档。");
             return doc;
         }catch{PdfPlusDrop(doc,false);throw;}
     }
@@ -164,20 +162,20 @@ partial class Adobe {
         object doc=null;
         try{
             doc=Activator.CreateInstance(type);
-            Need((bool)((dynamic)doc).Open(path),"Acrobat 无法打开 PDF："+path);
+            Need((bool)((dynamic)doc).Open(path),PdfEngine+" 无法打开 PDF："+path);
             return doc;
         }catch{PdfPlusDrop(doc,false);throw;}
     }
 
     static void PdfPlusDrop(object doc,bool close){
         if(doc==null)return;
-        try{if(close)((dynamic)doc).Close();}catch{}finally{try{Marshal.FinalReleaseComObject(doc);}catch{}}
+        try{if(close)((dynamic)doc).Close();}catch{}finally{try{PdfRelease(doc);}catch{}}
     }
 
     static void PdfPlusAppend(object dst,object src,int start,int count,string what){
         Need(count>0,what+"没有可写入的页面。");
         bool ok=(bool)((dynamic)dst).InsertPages((int)((dynamic)dst).GetNumPages()-1,src,start,count,0);
-        Need(ok,"Acrobat "+what+"失败。");
+        Need(ok,PdfEngine+" "+what+"失败。");
     }
 
     static object PdfPlusCopyDoc(Type type,object src,string what){
@@ -191,7 +189,7 @@ partial class Adobe {
     static void PdfPlusSave(object doc,string output){
         string temp=Path.Combine(Path.GetDirectoryName(output),Guid.NewGuid().ToString("N")+".pdf");
         try{
-            Need((bool)((dynamic)doc).Save(1,temp),"Acrobat 保存 PDF 失败："+output);
+            Need((bool)((dynamic)doc).Save(1,temp),PdfEngine+" 保存 PDF 失败："+output);
             ((dynamic)doc).Close();
             Sys.MoveNew(temp,output);
         }finally{if(File.Exists(temp))File.Delete(temp);}
@@ -340,7 +338,7 @@ partial class Adobe {
             Need(count-remove.Count>0,"不能删除全部页面，至少保留一页。");
             dst=PdfPlusCopyDoc(type,src,"删除前");
             foreach(int p in remove.OrderByDescending(x=>x)){
-                Need((bool)((dynamic)dst).DeletePages(p-1,p-1),"Acrobat 删除第 "+p+" 页失败。");
+                Need((bool)((dynamic)dst).DeletePages(p-1,p-1),PdfEngine+" 删除第 "+p+" 页失败。");
             }
             Need((int)((dynamic)dst).GetNumPages()==count-remove.Count,"删除后的页数校验失败。");
             PdfPlusSave(dst,output);
@@ -376,7 +374,7 @@ partial class Adobe {
                     int old=(int)page.GetRotate();
                     page.SetRotate((old+turn)%360);
                     Need((int)page.GetRotate()==(old+turn)%360,"页面旋转校验失败。");
-                }finally{if(pageObj!=null){try{Marshal.FinalReleaseComObject(pageObj);}catch{}}}
+                }finally{if(pageObj!=null){try{PdfRelease(pageObj);}catch{}}}
             }
             PdfPlusSave(dst,output);
             return new {action="rotate",input,output,angle=turn,pages=pages.ToArray(),outputs=new[]{output}};
@@ -457,7 +455,7 @@ partial class Adobe {
             Need(at<=baseCount&&at+count-1<=baseCount,"替换范围越界：原文档共 "+baseCount+" 页，请求从第 "+at+" 页替换 "+count+" 页。");
             Need(sourcePage<=sourceCount&&sourcePage+count-1<=sourceCount,"来源范围越界：来源 PDF 共 "+sourceCount+" 页，请求从第 "+sourcePage+" 页取 "+count+" 页。");
             dst=PdfPlusCopyDoc(type,src,"替换前");
-            Need((bool)((dynamic)dst).ReplacePages(at-1,extra,sourcePage-1,count,false),"Acrobat 替换页面失败。");
+            Need((bool)((dynamic)dst).ReplacePages(at-1,extra,sourcePage-1,count,false),PdfEngine+" 替换页面失败。");
             Need((int)((dynamic)dst).GetNumPages()==baseCount,"替换后的页数校验失败。");
             PdfPlusSave(dst,output);
             return new {action="replace",input,source,output,at,count,sourcePage,pages=baseCount,outputs=new[]{output}};

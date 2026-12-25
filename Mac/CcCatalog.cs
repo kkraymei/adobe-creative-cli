@@ -4,36 +4,36 @@ using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 
-// macOS 上的软件查找：在应用程序文件夹里按名称找应用包，再按包内标识确认。
-// 文件夹、应用名和标识来自公开资料，尚未对照真实安装核实。
+// macOS 上的软件查找：在应用程序文件夹里按名称找应用包，再确认是 Adobe 的包。
+// 文件夹和应用名与 AutoPkg 的 Adobe 部署数据一致，尚未对照真实安装核实。各应用的完整标识查不到可靠来源，所以只认 com.adobe. 开头。
 partial class Adobe {
     sealed class CcApp {
         public readonly string Id, Exe, Path;
-        public CcApp(string id,string name,string identifier) {
+        public CcApp(string id,string name) {
             Id=id;
-            Path=FindAdobeApp(name,identifier);
+            Path=FindAdobeApp(name);
             Exe=Path==null?name:System.IO.Path.GetFileName(Path);
         }
     }
 
     static CcApp[] CcApps() {
         return new [] {
-            new CcApp("cc","Creative Cloud","com.adobe.acc."),
-            new CcApp("ps","Adobe Photoshop","com.adobe.Photoshop"),
-            new CcApp("pr","Adobe Premiere Pro","com.adobe.Premiere"),
-            new CcApp("ae","Adobe After Effects","com.adobe.AfterEffects"),
-            new CcApp("me","Adobe Media Encoder","com.adobe.ame."),
-            new CcApp("au","Adobe Audition","com.adobe.Audition"),
-            new CcApp("br","Adobe Bridge","com.adobe.bridge"),
-            new CcApp("lr","Adobe Lightroom Classic","com.adobe.LightroomClassic"),
-            new CcApp("ai","Adobe Illustrator","com.adobe.illustrator"),
-            new CcApp("id","Adobe InDesign","com.adobe.InDesign"),
-            new CcApp("pdf","Adobe Acrobat","com.adobe.Acrobat")
+            new CcApp("cc","Creative Cloud"),
+            new CcApp("ps","Adobe Photoshop"),
+            new CcApp("pr","Adobe Premiere Pro"),
+            new CcApp("ae","Adobe After Effects"),
+            new CcApp("me","Adobe Media Encoder"),
+            new CcApp("au","Adobe Audition"),
+            new CcApp("br","Adobe Bridge"),
+            new CcApp("lr","Adobe Lightroom Classic"),
+            new CcApp("ai","Adobe Illustrator"),
+            new CcApp("id","Adobe InDesign"),
+            new CcApp("pdf","Adobe Acrobat")
         };
     }
 
     // 返回包内主程序的路径；多个年份并存时取最新。
-    static string FindAdobeApp(string name,string identifier) {
+    static string FindAdobeApp(string name) {
         string home=Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         // Premiere 从 2026 起也以“Adobe Premiere”为名。
         var title=new Regex("^"+(name=="Adobe Premiere Pro"?"Adobe Premiere(?: Pro)?":Regex.Escape(name))+@"(?: DC)?(?: \d{4})?$",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
@@ -49,7 +49,7 @@ partial class Adobe {
         }
         foreach(string bundle in found.OrderByDescending(Year).ThenByDescending(d=>d,StringComparer.OrdinalIgnoreCase)) {
             string id=Sys.BundleInfo(bundle,"CFBundleIdentifier"),exe=Sys.BundleInfo(bundle,"CFBundleExecutable");
-            if(id==null||exe==null||!id.StartsWith(identifier,StringComparison.OrdinalIgnoreCase))continue;
+            if(id==null||exe==null||!id.StartsWith("com.adobe.",StringComparison.OrdinalIgnoreCase))continue;
             string path=System.IO.Path.Combine(bundle,"Contents","MacOS",exe);
             if(File.Exists(path))return path;
         }

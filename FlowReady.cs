@@ -119,7 +119,8 @@ partial class Adobe {
 
     static Map FlowReadyInstalled(string app,string backend,string ccId){
         var host=FlowReadyFindApp(ccId);
-        bool installed=host!=null&&host.Path!=null;
+        // macOS 的 PDF 命令不需要 Acrobat。
+        bool installed=host!=null&&host.Path!=null||Sys.Mac&&ccId=="pdf";
         return FlowReadyResult(app,backend,installed,true,0,installed?"installed":"not-installed");
     }
 
