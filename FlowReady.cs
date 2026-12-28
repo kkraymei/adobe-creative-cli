@@ -13,16 +13,18 @@ partial class Adobe {
         string app=args[0];
         string backend=CcHosts.Contains(app)?"cep":"native";
 
-        var cmd=new List<string>();
+        var cmd=new List<string>();string prChoice=null;
         for(int i=1;i<args.Count;i++){
             string a=args[i]??"";
             if(app=="ps"&&OptionHit(a,"--backend"))backend=BackendOption(args,ref i);
+            else if(app=="pr"&&OptionHit(a,"--backend")){Need(prChoice==null,"Duplicate --backend");prChoice=OptionValue(args,ref i,"--backend");Need(!String.IsNullOrEmpty(prChoice),"--backend requires native, ffmpeg or auto");}
             else cmd.Add(a);
         }
 
         string op=cmd.Count>0?cmd[0].ToLowerInvariant():"";
         if(op.Length==0||FlowReadyHelp(op))return FlowReadyResult(app,backend,true,false,0,"offline");
         bool execute=apply;
+        if(app=="pr")backend=PrBackend(prChoice,op)=="ffmpeg"?"ffmpeg":"cep";
 
         // UXP 只覆盖 PS 的部分只读操作和 export；其余动作即使预览也不能使用该后端。
         if(app=="ps"&&backend=="uxp"&&!new[]{"status","docs","layers","export"}.Contains(op))
@@ -56,6 +58,8 @@ partial class Adobe {
                 return FlowReadyCep("ps","cep",timeoutMs,checkOnly,false);
             case CommandFlow.IedtTool:
                 return FlowReadyIedt(app);
+            case CommandFlow.AffinityTool:case CommandFlow.AffinityDoc:
+                return FlowReadyAffinity();
             case CommandFlow.LrPreset:
                 string sub=cmd.Count>1?(cmd[1]??"").ToLowerInvariant():"";
                 if(sub=="list"||sub=="apply"&&(execute||cmd.Contains("--selected")))return FlowReadyInstalled(app,backend,"lr");
@@ -80,6 +84,7 @@ partial class Adobe {
             case "ps":case "pr":case "ae":case "me":case "br":
                 return FlowReadyCep(app,backend,timeoutMs,checkOnly,false,recover);
             case "iedt":return FlowReadyIedt(app);
+            case "affinity":return FlowReadyAffinity();
             case "lr":return FlowReadyResult(app,backend,true,false,0,execute?"offline":"offline-preview");
             case "au":case "pdf":case "ai":case "id":case "acr":
                 return FlowReadyResult(app,backend,true,false,0,"offline");

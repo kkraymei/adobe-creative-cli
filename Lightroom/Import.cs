@@ -126,7 +126,7 @@ internal static partial class Plans {
             {"kind","lr-plan"},{"version",1},{"created",DateTime.UtcNow.ToString("o")},
             {"expires",DateTime.UtcNow.Add(Approval.Lifetime).ToString("o")},
             {"catalog",catalog},{"op","import"},{"tool","import_photos"},{"parameters",parameters},
-            {"items",files.Select(f=>new Map{{"path",f},{"filename",Path.GetFileName(f)},{"sha256",Approval.HashFile(f)}}).ToList()}};
+            {"items",files.Select(f=>new Map{{"path",f},{"filename",Path.GetFileName(f)},{"sha256",Adobe.FileSha(f)}}).ToList()}};
         if(create)doc["create_collection"]=collection;
         string path=Path.GetFullPath(file);
         string digest=Approval.WritePlan(path,Json.Encode(doc));
@@ -182,7 +182,7 @@ internal static partial class Plans {
         // The folder must hold exactly the planned files, unchanged: import_photos takes the whole folder.
         var now=ImportFiles(source);
         Check(now.SequenceEqual(files,Sys.Paths),"导入路径中的文件与计划不符（有增减），未执行。请重新生成计划。");
-        var changed=Items(plan).Where(it=>Approval.HashFile((string)it["path"])!=(string)it["sha256"]).Select(it=>(string)it["filename"]).ToList();
+        var changed=Items(plan).Where(it=>Adobe.FileSha((string)it["path"])!=(string)it["sha256"]).Select(it=>(string)it["filename"]).ToList();
         Check(changed.Count==0,"计划生成后这些文件已被修改，未执行: "+String.Join(",",changed.Take(20)));
         using(var lr=new Bridge(seconds)){
             string catalog=Catalog(lr,plan);

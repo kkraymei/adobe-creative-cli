@@ -16,7 +16,7 @@ using Map=System.Collections.Generic.Dictionary<string,object>;
 partial class Adobe {
     const string FlowUsage="adobe flow 计划.json [--check|--apply] [--wait-ms 0..60000] [--retries 0..10] [--retry-delay-ms 0..5000] [--resume|--restart] [--set 名=值]...";
     const int FlowMaxSteps=50,FlowMaxCommand=30000;
-    static readonly string[] FlowApps={"ps","pr","ae","me","br","pdf","lr","au","ai","id","acr","iedt"};
+    static readonly string[] FlowApps={"ps","pr","ae","me","br","pdf","lr","au","ai","id","acr","iedt","affinity"};
     static readonly Regex FlowRef=new Regex(@"\$\{([A-Za-z_][A-Za-z0-9_-]*)((?:\.[A-Za-z_][A-Za-z0-9_-]*)+)\}");
     static readonly Regex FlowId=new Regex(@"^[A-Za-z_][A-Za-z0-9_-]{0,39}$");
 
@@ -71,6 +71,7 @@ partial class Adobe {
 
         var steps=ParseSteps(plan,vars);
         if(!check)FlowGuardInteraction(steps,apply);
+        if(apply)FlowGuardAffinity(steps);
         if(check){
             var checks=new List<Map>();
             foreach(var step in steps){
@@ -149,7 +150,12 @@ partial class Adobe {
                         report.Add(new Map{{"id",step.Id},{"status","failed"},{"exit",1},{"run",display},{"dependency",dependency}});
                         break;
                     }
-                    r=RunChild(args.Concat(new[]{"--apply"}).ToList(),retries,retryDelayMs);
+                    var applyArgs=args.Concat(new[]{"--apply"}).ToList();
+                    // Bind local FFmpeg writes to the exact input/media hashes from this preview.
+                    string localPlan=Field(r.Result??new Map(),"planId");
+                    if(args[0]=="pr"&&Field(r.Result??new Map(),"backend")=="ffmpeg"&&localPlan!=""&&!args.Contains("--expect-plan"))
+                        applyArgs.AddRange(new[]{"--expect-plan",localPlan});
+                    r=RunChild(applyArgs,retries,retryDelayMs);
                     status=r.Exit==0?"applied":r.Exit==3&&step.AllowPartial?"partial":"failed";
                 }
                 if(write&&!apply){deferred.Add(step.Id);results[step.Id]=Planned(r.Result);}

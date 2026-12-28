@@ -4,6 +4,22 @@
 
 Use one CLI for Lightroom Classic, Photoshop, Premiere Pro and After Effects. Preview changes, connect steps in a JSON workflow and track exports.
 
+## v1.0.0 / 安装与版本 / Installation and version
+
+- Windows：从 [Releases](https://github.com/kkraymei/adobe-creative-cli/releases) 下载 Windows x64 ZIP 和 SHA256SUMS.txt，核对 SHA-256 后解压至专用安装目录。也可用源码中的 `build.ps1` 构建。运行 `adobe --version`、`adobe --help`。
+- Windows: download the Windows x64 ZIP and checksum from Releases, verify it, and extract to a dedicated installation directory. Alternatively build from source. Run `adobe --version` and `adobe --help`.
+- [Windows 命令手册 / Command reference](WINDOWS.md) · [macOS 构建 / macOS build](Mac/README.md) · [Lightroom](Lightroom/README.md) · [导出验收 / Export workflow](EXPORTS.md) · [第三方许可 / Third-party notices](THIRD_PARTY_NOTICES.md)。
+- Adobe 软件及原生插件/宿主需要用户自行安装并授权；Windows ZIP 不包含 Adobe 软件、FFmpeg、第三方二进制依赖或本机目录。macOS 提供源码构建说明，不代表本次发布已验收全部 macOS 原生宿主。
+- Adobe host applications, any required extensions and external dependencies must be installed and authorized separately. The Windows ZIP contains no Adobe host, FFmpeg binaries or machine-specific user data. macOS source build support is documented; native host coverage is not claimed for this release.
+
+## Premiere FFmpeg backend / 静默媒体处理
+
+`adobe pr capabilities` 显示实际后端；`pr roughcut`、`pr mix-audio`、`pr deliver` 在显式 JSON 清单与本地 FFmpeg/ffprobe 下可无需 Premiere 运行。先看预览，再经确认加 `--apply --expect-plan <planId>`。交付检查精确 AAC 样本时轴、响度/真峰值、视频包哈希、全解码与 faststart。不会编辑任意 .prproj、模拟 Adobe 原生特效或默默降级；原生编辑、FCP XML 导入及 EPR 导出仍需要已运行的 Premiere/CEP。当前规则 `pr-ffmpeg-2` 的确认指纹与旧规则不互换，更新后须重新预览。
+
+`adobe pr capabilities` reports the available backends. With an explicit local-media JSON specification and separately installed FFmpeg/ffprobe, `roughcut`, `mix-audio` and `deliver` can run without Premiere. Preview first and apply the reviewed plan. Delivery verifies exact AAC sample timing, loudness and true peak, the copied H.264 video packet hash, full decoding and faststart. It is not a headless replacement for .prproj editing, native effects or EPR rendering. Those operations still require the supported running host/CEP. The updated render rule requires a fresh preview; existing plan fingerprints cannot be replayed.
+
+详见 / See [Premiere workflow and JSON specifications](PREMIERE-WORKFLOW.md).
+
 ## 从哪里开始 / Where to start
 
 | 素材 / Source | 上游工具 / Start with | 交给 Adobe / Bring into Adobe |

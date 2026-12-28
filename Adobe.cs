@@ -57,6 +57,18 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
     }
     static string Ps {get{return InstalledApp("ps");}}
     static void Need(bool ok,string msg){if(!ok)throw new ArgumentException(msg);}
+    // 素材和照片可能有几 GB：用系统的 SHA-256 实现，大块读取。结果是小写十六进制。
+    internal static string StreamSha(Stream s){
+        using(var sha=Sys.NewSha256()){
+            var buffer=new byte[1<<17];int n;
+            while((n=s.Read(buffer,0,buffer.Length))>0)sha.TransformBlock(buffer,0,n,null,0);
+            sha.TransformFinalBlock(buffer,0,0);
+            return BitConverter.ToString(sha.Hash).Replace("-","").ToLowerInvariant();
+        }
+    }
+    internal static string FileSha(string path){
+        using(var s=File.Open(path,FileMode.Open,FileAccess.Read,FileShare.Read))return StreamSha(s);
+    }
     static T RetryMark<T>(T error,bool retryable,bool delivered,string reason) where T:Exception{
         error.Data[RetryableKey]=retryable;error.Data[RetryDeliveredKey]=delivered;error.Data[RetryReasonKey]=reason;
         return error;
@@ -261,12 +273,16 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         return null;
     }
     // 同一应用的命令逐个执行。短查询撞上时排队片刻；仍被占用就明确报告，此时请求尚未发出，可以安全重试。
+    static Exception BridgeDenied(string path,UnauthorizedAccessException e){
+        return RetryMark(new UnauthorizedAccessException("无法访问 Adobe CLI 状态目录或锁："+path+"。未向宿主发送命令；请检查当前进程是否获准读写此目录。不要删除锁或重试已提交的写入。",e),false,false,"state-access-denied");
+    }
     const int AppLockWaitMs=10000;
     static FileStream AppLock(string name){
         string path=Path.Combine(Root,name+".lock");
         var clock=Stopwatch.StartNew();
         while(true){
             try{return new FileStream(path,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);}
+            catch(UnauthorizedAccessException e){throw BridgeDenied(path,e);}
             catch(IOException e){
                 if(!Sys.InUse(e))throw; // 只等共享冲突；磁盘或权限错误立即报告
                 if(clock.ElapsedMilliseconds>=AppLockWaitMs)
@@ -688,10 +704,15 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
         if(!apply)return new {preview=true,action=op,value=v,width,target=status};
         return Call(ps,op,v,doc,width,Field(status,"path"),Field(status,"sequenceId"));
     }
-    static string AllHelp {get{return String.Join(Environment.NewLine,Help+ExtraHelp+AeRenderHelp,DesignHelp,AudioHelp,RawHelp,PdfPlusHelp,IedtHelp,UpdateHelp);}}
+    static string AllHelp {get{return String.Join(Environment.NewLine,Help+ExtraHelp+AeRenderHelp,DesignHelp,AudioHelp,RawHelp,PdfPlusHelp,IedtHelp,AffinityHelp,UpdateHelp);}}
     static object Dispatch(string app,string[] av){
         switch(app){
+            case "pr":
+                if(av[0]=="capabilities"){Need(av.Length==1,"pr capabilities");return PrCapabilities();}
+                if(PrLocalWrite(av[0]))return PrLocalRender(av[0],av.Skip(1).ToArray());
+                break;
             case "iedt":return Iedt(app,av);
+            case "affinity":return Affinity(av);
             case "ae":if(av[0]=="aerender")return AeRender(av);break;
             case "ai":case "id":return Design(app,av);
             case "au":return Audio(app,av);
@@ -757,9 +778,10 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
             if(app=="job")return JobCommand(argv.Skip(1).ToArray());
             Need(FlowApps.Contains(app),"使用 adobe --help 查看命令。");
             var forward=new List<string>();
-            var retry=new RetryOptions();
+            var retry=new RetryOptions();string prBackend=null;
             for(int i=1;i<argv.Length;i++){
                 if(app=="ps"&&OptionHit(argv[i],"--backend"))UseUxpBackend=BackendOption(argv,ref i)=="uxp";
+                else if(app=="pr"&&OptionHit(argv[i],"--backend")){Need(prBackend==null,"Duplicate --backend");prBackend=OptionValue(argv,ref i,"--backend");Need(!String.IsNullOrEmpty(prBackend),"--backend requires native, ffmpeg or auto");}
                 else if(!retry.Take(argv,ref i,null))forward.Add(argv[i]);
             }
             ConfiguredHostRetries=retry.Retries;ConfiguredHostRetryDelayMs=retry.DelayMs;
@@ -767,7 +789,13 @@ PS 查询会调用 Photoshop，应用未启动时会自动打开。详细参数�
             bool background=forward.Remove("--async");
             Need(!forward.Contains("--async"),"--async 只能指定一次。");
             GuardInteraction(app,forward);
-            Directory.CreateDirectory(Root);
+            if(app=="pr"){
+                PrBackend(prBackend,forward[0]); // strict selection, before any possible host/file request
+                Need(!background||!PrLocalCommand(forward[0]),"FFmpeg commands run synchronously; execute them from a background shell if needed.");
+            }
+            if(!(app=="pr"&&PrLocalCommand(forward[0]))){
+                try{Directory.CreateDirectory(Root);}catch(UnauthorizedAccessException e){throw BridgeDenied(Root,e);}
+            }
             if(background){
                 // 子进程收到原命令（保留 --backend、重试参数），只去掉 --async。
                 var child=new List<string>(argv);child.Remove("--async");

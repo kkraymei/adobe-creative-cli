@@ -1,0 +1,15 @@
+{
+  "name": "照片工作流 1/3：选片并生成待批准的调整计划",
+  "vars": {
+    "ids": "101,102,103,104",
+    "plans": "D:\\Work\\plans\\shoot-01",
+    "rating": "4",
+    "exposure": "0.2",
+    "shadows": "10"
+  },
+  "steps": [
+    { "id": "review", "run": ["lr", "review", "--ids", "${vars.ids}"] },
+    { "id": "rate", "run": ["lr", "rate", "--ids", "${review.pickIds}", "--rating", "${vars.rating}", "--plan", "${vars.plans}/rate.json"] },
+    { "id": "develop", "run": ["lr", "develop", "--ids", "${review.pickIds}", "--exposure", "${vars.exposure}", "--shadows", "${vars.shadows}", "--relative", "--plan", "${vars.plans}/develop.json"] }
+  ]
+}

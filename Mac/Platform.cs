@@ -22,6 +22,8 @@ internal static class Sys {
     }
     public static readonly StringComparer Paths=new PathComparer();
     public static bool SameFile(string a,string b){return Paths.Equals(a,b)||a!=null&&b!=null&&Paths.Equals(RealPath(a),RealPath(b));}
+    // 这里的 Create() 已是系统实现；SHA256Cng 只有 Windows 有。
+    public static System.Security.Cryptography.SHA256 NewSha256(){return System.Security.Cryptography.SHA256.Create();}
     // exFAT 存储卡和网络盘上，Mac 会给每个文件配一个同扩展名的 ._ 附属文件，它不是照片。
     public static bool Junk(string path){return Path.GetFileName(path).StartsWith("._",StringComparison.Ordinal);}
 

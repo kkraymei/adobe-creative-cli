@@ -15,6 +15,8 @@ internal static class Sys {
     // 比较两个路径是否为同一个文件时用它，不要直接用 OrdinalIgnoreCase。
     public static readonly StringComparer Paths=StringComparer.OrdinalIgnoreCase;
     public static bool SameFile(string a,string b){return Paths.Equals(a,b);}
+    // .NET Framework 的 SHA256.Create() 是托管实现，慢得多。
+    public static System.Security.Cryptography.SHA256 NewSha256(){return new System.Security.Cryptography.SHA256Cng();}
     // 系统自己放进文件夹、不是用户照片的文件。
     public static bool Junk(string path){return false;}
 

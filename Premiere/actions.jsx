@@ -192,6 +192,17 @@ function host(module,req) {
 
         var p=app.project, s=p&&p.activeSequence, i,j,k,list=[],tr,clip;
         if(action==='status')return json({version:String(app.version),project:p?String(p.name):null,path:p?String(p.path):null,active:s?s.name:null,sequenceId:s?String(s.sequenceID):null});
+        // app.newProject is a host API; never close, save-as, or replace a user's open project.
+        if(action==="new-project"){
+            var destProject=File(x[0]);
+            ensure(/\.prproj$/i.test(destProject.name)&&destProject.parent.exists&&!destProject.exists&&!Folder(x[0]).exists,"Project target must be a new .prproj in an existing folder");
+            ensure(typeof app.isDocumentOpen==="function"&&app.isDocumentOpen()===false&&!(p&&(p.path||p.name||s)),"Cannot confirm an empty Premiere session; close open projects yourself");
+            ensure(typeof app.newProject==="function","Premiere newProject API unavailable");
+            ensure(app.newProject(destProject.fsName)===true,"Premiere did not confirm project creation; inspect the target before retrying");
+            var created=app.project;
+            ensure(created&&created.path&&File(created.path).fsName===destProject.fsName&&File(x[0]).exists,"New project path not verified; do not retry blindly");
+            return json({created:true,project:created.name,path:destProject.fsName,outputs:[destProject.fsName]});
+        }
         if(!p)throw Error('No project');
         if(action==='sequences'){
             for(i=0;i<p.sequences.numSequences;i++){
@@ -388,6 +399,29 @@ if(action==='import'){
             if(action==="volume"){
                 // 片段音量的内部值与分贝：dB = 20*log10(值) + 15。
                 var db=+x[2],target=Math.pow(10,(db-15)/20);
+                var plan=[],touched=[],entry;
+                function mode(prop,n){
+                    var on=prop.isTimeVarying();
+                    ensure(on===true||on===false,"Unknown automation state on clip "+n);
+                    if(on){
+                        var keys=prop.getKeys(); // public API: Time[] or numeric zero for no keys
+                        ensure(keys===0||Object.prototype.toString.call(keys)==="[object Array]","Cannot read volume keys on clip "+n);
+                        ensure(keys===0||keys.length===0,"Volume is animated on clip "+n+"; existing keys preserved");
+                    }
+                    return on;
+                }
+                function scalar(v,n){ensure(typeof v==="number"&&isFinite(v)&&v>=0,"Invalid volume readback on clip "+n);return v;}
+                function near(a,b){return Math.abs(a-b)<=Math.max(0.000000001,Math.abs(b)*0.00001);}
+                function readLevel(e,on){return scalar(on?e.prop.getValueAtTime(e.at):e.prop.getValue(),e.n);}
+                function setMode(e,on){
+                    e.prop.setTimeVarying(on);
+                    ensure(mode(e.prop,e.n)===on,"Volume automation mode was not changed on clip "+e.n);
+                }
+                function setLevel(e,v){
+                    var rc=e.prop.setValue(v,1);
+                    ensure((rc===0||typeof rc==="undefined")&&near(readLevel(e,false),v),"Volume value was not confirmed on clip "+e.n);
+                }
+                // Preflight every selected clip before touching the first.
                 for(i=0;i<picks.length;i++){
                     clip=aTrack.clips[picks[i]];var level=null;
                     for(j=0;j<clip.components.numItems&&!level;j++){
@@ -400,10 +434,39 @@ if(action==='import'){
                         }
                     }
                     ensure(level,"Volume level not found on clip "+(picks[i]+1));
-                    ensure(!level.isTimeVarying(),"Volume is animated on clip "+(picks[i]+1));
-                    level.setValue(target,true);
-                    var got=level.getValue();
-                    done.push({clip:picks[i]+1,name:clip.name,db:Math.round((20*Math.log(got)/Math.LN10+15)*100)/100});
+                    entry={n:picks[i]+1,name:clip.name,at:clip.inPoint,prop:level};
+                    entry.on=mode(level,entry.n);entry.old=readLevel(entry,entry.on);
+                    // The API also uses 0 for a failed read. Never invent a rollback value for a muted/unreadable clip.
+                    ensure(entry.old>0,"Cannot distinguish mute from a failed volume read on clip "+entry.n);plan.push(entry);
+                }
+                try{
+                    for(i=0;i<plan.length;i++){
+                        entry=plan[i];
+                        ensure(mode(entry.prop,entry.n)===entry.on&&near(readLevel(entry,entry.on),entry.old),"Volume changed on clip "+entry.n);
+                        if(!near(entry.old,target)){
+                            touched.push(entry);
+                            if(entry.on)setMode(entry,false); // only after confirmed zero keys
+                            setLevel(entry,target);
+                        }
+                        var got=readLevel(entry,mode(entry.prop,entry.n));
+                        ensure(near(got,target),"Volume readback mismatch on clip "+entry.n);
+                        done.push({clip:entry.n,name:entry.name,db:Math.round((20*Math.log(got)/Math.LN10+15)*100)/100});
+                    }
+                }catch(failure){
+                    var uncertain=[];
+                    for(var r=touched.length-1;r>=0;r--){
+                        entry=touched[r];
+                        try{
+                            var on=mode(entry.prop,entry.n);
+                            if(!near(readLevel(entry,on),entry.old)){
+                                if(on)setMode(entry,false);
+                                setLevel(entry,entry.old);
+                            }
+                            if(mode(entry.prop,entry.n)!==entry.on)setMode(entry,entry.on);
+                            ensure(near(readLevel(entry,entry.on),entry.old),"restore mismatch");
+                        }catch(restoreError){uncertain.push(entry.n);}
+                    }
+                    throw Error(String(failure)+(uncertain.length?"; could not verify rollback on clip(s) "+uncertain.join(",")+"; inspect before retry":"; original levels verified"));
                 }
                 return json({track:x[0],volume:db,clips:done});
             }

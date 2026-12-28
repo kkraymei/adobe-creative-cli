@@ -1,0 +1,13 @@
+{
+  "name": "Sony → Lightroom 3/4：执行已批准的导入计划，生成调色计划（待批准）",
+  "vars": {
+    "plans": "D:\\Work\\plans\\shoot-01",
+    "exposure": "0.1",
+    "contrast": "10",
+    "shadows": "15"
+  },
+  "steps": [
+    { "id": "import", "run": ["lr", "apply", "${vars.plans}/2-import.json"] },
+    { "id": "develop", "run": ["lr", "develop", "--ids", "${import.ids}", "--exposure", "${vars.exposure}", "--contrast", "${vars.contrast}", "--shadows", "${vars.shadows}", "--relative", "--plan", "${vars.plans}/3-develop.json"] }
+  ]
+}

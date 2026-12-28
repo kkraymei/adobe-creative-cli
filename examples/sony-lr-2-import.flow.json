@@ -1,0 +1,11 @@
+{
+  "name": "Sony → Lightroom 2/4：执行已批准的显影计划，生成导入计划（待批准）",
+  "vars": {
+    "developed": "D:\\Photos\\Sony",
+    "plans": "D:\\Work\\plans\\shoot-01"
+  },
+  "steps": [
+    { "id": "sony", "run": ["iedt", "apply", "${vars.plans}/1-sony.json"] },
+    { "id": "import", "run": ["lr", "import", "--path", "${vars.developed}", "--plan", "${vars.plans}/2-import.json"] }
+  ]
+}

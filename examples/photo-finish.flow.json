@@ -1,0 +1,19 @@
+{
+  "name": "照片工作流 2/3：执行已批准的计划，导出并在 Photoshop 修图出成品，生成导回 Lightroom 的导入计划（待批准）",
+  "vars": {
+    "plans": "D:\\Work\\plans\\shoot-01",
+    "work": "D:\\Work\\lr-export",
+    "final": "D:\\Work\\final",
+    "exportWidth": "4096",
+    "width": "2048",
+    "actionSet": "修图",
+    "action": "人像精修"
+  },
+  "steps": [
+    { "id": "rate", "run": ["lr", "apply", "${vars.plans}/rate.json"] },
+    { "id": "develop", "run": ["lr", "apply", "${vars.plans}/develop.json"] },
+    { "id": "export", "run": ["lr", "export", "--ids", "${develop.ids}", "--output", "${vars.work}", "--by-id", "--format", "png", "--width", "${vars.exportWidth}"] },
+    { "id": "retouch", "run": ["ps", "batch", "--files", "${export.outputs}", "${vars.final}", "--format", "jpg", "--width", "${vars.width}", "--action", "${vars.actionSet}", "${vars.action}"] },
+    { "id": "import", "run": ["lr", "import", "--files", "${retouch.outputs}", "--plan", "${vars.plans}/import.json"] }
+  ]
+}

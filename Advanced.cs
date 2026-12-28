@@ -23,6 +23,11 @@ adobe pr trim V1 片段号 尾部缩短秒数 | move V1 片段号 偏移秒数
 adobe pr volume A1 片段号|all 分贝 | audio-effects | audio-effect A1 片段号|all 效果名
 adobe pr assemble 新序列名 --cuts 清单.json|-   按剪辑清单粗剪成新序列
 adobe pr import-xml 序列.xml   导入 FCP7 XML 为新序列，回读片段入出点与离线状态
+adobe pr new-project 新文件.prproj [--apply]    仅空会话；不覆盖文件，不关闭任何工程
+adobe pr capabilities                      查询 native/ffmpeg 能力（不启动宿主）
+adobe pr roughcut|mix-audio|deliver SPEC.json OUTPUT [--backend ffmpeg|auto] [--expect-plan SHA256] [--apply]
+                                              离线媒体处理：纯切预览、混音、AAC/MP4 封装（不编辑 .prproj）
+adobe pr verify-export 文件 [--audio-codec aac] [--container mp4|mov]  用本机 ffprobe 只读检查
 adobe pr import-ae 工程.aep 合成名|*   以 Dynamic Link 导入 AE 合成（不渲染），已链接的跳过
 adobe pr export 新文件.mp4 预设.epr | encode 新文件.mp4 预设.epr | save
 adobe ae status | comps | layers 合成ID | comp 名称 宽 高 秒 帧率
@@ -47,7 +52,9 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         LrPreset,             // list 需要 LR；apply 仅在执行或 --selected 时需要 LR
         LrSelected,           // 执行或 --selected 时需要 LR
         LrCall,               // 只读 SDK 方法、执行或 --selected 时需要 LR
-        IedtTool              // 只核对 IEDT 可执行文件
+        IedtTool,             // 只核对 IEDT 可执行文件
+        AffinityTool,         // 只核对 affinity.exe；不接触 Affinity
+        AffinityDoc           // 同上；加 --connect 才读写 Affinity 中打开的文档
     }
     sealed class CommandDef{
         public readonly string Args;
@@ -86,6 +93,8 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         add("pr.volume",Def("tkg",true,CommandFlow.Host));add("pr.audio-effects",Def("?",true,CommandFlow.Host));add("pr.audio-effect",Def("tks",true,CommandFlow.Host));
         add("pr.assemble",Def(null,false,CommandFlow.Host));add("pr.import-xml",Def(null,false,CommandFlow.Host));
         add("pr.import-ae",Def("ps",true,CommandFlow.Host));// AE 合成以 Dynamic Link 导入（AE-05 实测）
+        add("pr.new-project",Def("n",true,CommandFlow.Host));add("pr.verify-export",Def("?",true,CommandFlow.Offline,"ffmpeg",locks:false));
+        foreach(var op in new[]{"capabilities","roughcut","mix-audio","deliver"})add("pr."+op,Def(null,false,CommandFlow.Offline,"ffmpeg",locks:false));
         add("pr.export",Def("ne",true,CommandFlow.Host));add("pr.encode",Def("ne",true,CommandFlow.Host));add("pr.save",Def("",true,CommandFlow.Host));add("pr.fade",Def("tid",true,CommandFlow.Host));
         add("pr.status",Def(null,false,CommandFlow.Host));add("pr.sequences",Def(null,false,CommandFlow.Host));add("pr.bins",Def(null,false,CommandFlow.Host));
         add("pr.timeline",Def(null,false,CommandFlow.Host));add("pr.inspect",Def(null,false,CommandFlow.Offline,locks:false));add("pr.import",Def(null,false,CommandFlow.Host));add("pr.marker",Def(null,false,CommandFlow.Host));
@@ -123,6 +132,8 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         add("acr.open",Def(null,false,CommandFlow.AcrOpen));
 
         foreach(var op in new[]{"status","read","inspect","export","preset","batch","apply","rollback"})add("iedt."+op,Def(null,false,CommandFlow.IedtTool));
+        foreach(var op in new[]{"doctor","capabilities","mcp-status","inspect","palette","script","v2"})add("affinity."+op,Def(null,false,CommandFlow.AffinityTool));
+        foreach(var op in new[]{"doc","selection","layers","layer","shape","text"})add("affinity."+op,Def(null,false,CommandFlow.AffinityDoc));
 
         // Lightroom 的命令自带参数校验；这里登记哪些操作需要已安装的 Lightroom。
         add("lr.--version",Def(null,false,CommandFlow.OfflinePreviewAware));add("lr.tools",Def(null,false,CommandFlow.OfflinePreviewAware));
@@ -167,6 +178,7 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         {"iedt","Sony Edit 运行在私有桌面，不占用用户桌面和焦点。"},
         {"iedt.apply","不带 --apply 只预览；--apply 执行已批准的 IEDT 计划（iedt batch|export|preset ... --plan 生成，iedt approve 批准）。"},
         {"iedt.rollback","不带 --apply 只预览；--apply 把计划新建的文件移到回收站，之后被改过的文件保留。"},
+        {"affinity","写入须带 --approve <已批准预览的 planHash>；加 --connect 才接触 Affinity，它须已打开该 .af 文档并开启 MCP。"},
         {"lr.import","原位导入文件或文件夹（--path），或 --files 清单（须恰为所在文件夹的全部照片）；AI 与脚本用 --plan 生成计划，批准后 adobe lr apply，回滚从目录移除本次新导入的照片。"},
         {"lr.approve","由人在交互终端核对差异并输入摘要前 6 位；或在用户于对话中批准该计划后，由 AI 加 --code 摘要前6位 记录。"},
         {"lr.apply","--apply 执行已批准的计划：漂移检查、快照、写入、回读校验，只能执行一次；不带 --apply 只读批准状态。"},
@@ -188,7 +200,7 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         }
         if(key.StartsWith("pdf.",StringComparison.Ordinal)||key.StartsWith("iedt.",StringComparison.Ordinal))return Interaction.Headless;
         if(key.StartsWith("ai.",StringComparison.Ordinal)||key.StartsWith("id.",StringComparison.Ordinal))return Interaction.Host;
-        if(def!=null&&(def.Flow==CommandFlow.Offline||def.Flow==CommandFlow.OfflinePreviewAware||def.Flow==CommandFlow.IedtTool))return Interaction.Headless;
+        if(def!=null&&(def.Flow==CommandFlow.Offline||def.Flow==CommandFlow.OfflinePreviewAware||def.Flow==CommandFlow.IedtTool||def.Flow==CommandFlow.AffinityTool))return Interaction.Headless;
         return Interaction.Host;
     }
     // 不带 --apply 时在本地完成的预览，不接触宿主。
@@ -197,6 +209,7 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
             case CommandFlow.PreviewOrHost:case CommandFlow.PreviewOrInstalled:case CommandFlow.AcrOpen:return true;
             case CommandFlow.LrSelected:return !args.Contains("--selected");
             case CommandFlow.PsBatch:return !args.Contains("--action");
+            case CommandFlow.AffinityDoc:return !args.Contains("--connect");
         }
         return false;
     }
@@ -254,6 +267,7 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
             var preview=PreviewIsOffline(kv.Value,new string[0])?Interaction.Headless:kv.Key=="pr.encode"?Interaction.Host:apply;
             if(only.HasValue&&apply!=only.Value)continue;
             var row=new Map{{"command",app+" "+op},{"interaction",InteractionName(apply)},{"preview",InteractionName(preview)}};
+            if(app=="pr")row["backend"]=PrLocalCommand(op)?"ffmpeg":"native";
             string note=InteractionNote(kv.Key);
             if(note!=null)row["note"]=note;
             rows.Add(row);
@@ -349,6 +363,7 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
             return new {presets=p.Where(f=>x.Length==0||Path.GetFileName(f).IndexOf(x[0],StringComparison.OrdinalIgnoreCase)>=0).OrderBy(f=>f).ToArray()};
         }
         if(key=="me.wait"){Need(!apply,"me wait 只读，不需要 --apply。");return MeWait(x);}
+        if(key=="pr.verify-export"){Need(!apply,"verify-export is read-only");return PrVerifyExport(x);}
         if(key=="ps.batch")return PsBatch(x,apply);
         string spec=def.Args;bool read=spec.StartsWith("?");
         if(read)spec=spec.Substring(1);
@@ -358,6 +373,7 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
         string ext=key=="ae.frame"?".png":key=="ae.save-as"?".aep":key=="ps.psd"?".psd":key=="pdf.extract"?".pdf":null;
         if(ext!=null)Need(x.Last().EndsWith(ext,StringComparison.OrdinalIgnoreCase),"需要 "+ext);
         if(app=="pdf"&&op!="status")Need(x[0].EndsWith(".pdf",StringComparison.OrdinalIgnoreCase),"需要 PDF。");
+        if(key=="pr.new-project")Need(x[0].EndsWith(".prproj",StringComparison.OrdinalIgnoreCase),"需要新的 .prproj 路径。");
         if(key=="pr.encode")CheckPresetExtension(x[1],x[0]);
         if(key=="me.enqueue")CheckPresetExtension(x[1],x[2]);
         if(key=="me.start")Need(x[0]=="all","必须明确指定 all。");
@@ -391,6 +407,11 @@ adobe pdf status | info 文件.pdf | extract 文件.pdf 起始页 结束页 新�
             doc=Field((Map)st["active"],"id");
         }
         if(app=="pr"){
+            if(op=="new-project"){
+                Need(project==""&&Field(st,"project")==""&&seq=="","请先自行关闭所有工程；new-project 不关闭或覆盖已打开的工程。");
+                if(!apply)return new {preview=true,operation=key,args=x,target=st};
+                return Call(false,op,"","",0,"","","pr",x);
+            }
             Need(project!="","需要已保存的工程。");
             if(op!="create"&&op!="activate"&&op!="save"&&op!="import-ae")Need(seq!="","请激活序列。");
         }

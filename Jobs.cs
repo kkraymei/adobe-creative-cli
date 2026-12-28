@@ -87,6 +87,41 @@ partial class Adobe {
         }
         return false;
     }
+    // A container signature is not audio/video codec evidence. This optional audit never starts Premiere.
+    static Map PrVerifyExport(string[] args){
+        var opt=args.ToList();
+        const string usage="pr verify-export FILE [--audio-codec aac] [--container mp4|mov]";
+        string audio=TakeOption(opt,"--audio-codec",usage),container=TakeOption(opt,"--container",usage);
+        Need(opt.Count==1&&!opt[0].StartsWith("--"),usage);
+        Need(audio==null||System.Text.RegularExpressions.Regex.IsMatch(audio,"^[a-z0-9_]+$"),usage);
+        Need(container==null||container=="mp4"||container=="mov",usage);
+        string file=Path.GetFullPath(opt[0]);
+        Need(File.Exists(file),"找不到输入文件："+file);
+        string probeName=Path.DirectorySeparatorChar=='\\'?"ffprobe.exe":"ffprobe";
+        string probe=(Environment.GetEnvironmentVariable("PATH")??"").Split(Path.PathSeparator)
+            .Select(d=>d.Trim().Trim('"')).Where(d=>d.Length>0&&Path.IsPathRooted(d))
+            .Select(d=>Path.Combine(d,probeName)).FirstOrDefault(File.Exists);
+        Need(probe!=null,"需要本机 PATH 上的 ffprobe；没有运行导出或更改文件。");
+        var info=new ProcessStartInfo(probe,"-v error -protocol_whitelist file -format_whitelist mov -show_entries format=format_name:format_tags=major_brand:stream=index,codec_type,codec_name,profile,channels,sample_rate -of json -i "+Quote(file)){
+            UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
+        Map meta;
+        using(var proc=Process.Start(info)){
+            var stdout=proc.StandardOutput.ReadToEndAsync();var stderr=proc.StandardError.ReadToEndAsync();
+            if(!proc.WaitForExit(30000)){try{proc.Kill();}catch(InvalidOperationException){}throw new TimeoutException("ffprobe timed out; file not verified");}
+            string output=stdout.Result,err=stderr.Result;
+            Need(proc.ExitCode==0,"ffprobe failed: "+err.Trim());meta=Json.Parse(output);
+        }
+        var fmt=Json.Get(meta,"format") as Map;var streams=Json.Get(meta,"streams") as IList;
+        Need(fmt!=null&&streams!=null&&streams.Count>0,"No container/stream evidence from ffprobe");
+        var tags=Json.Get(fmt,"tags") as Map;
+        string brand=tags==null?"":Field(tags,"major_brand").Trim();
+        string actual=brand=="qt"?"mov":new[]{"isom","iso2","iso3","iso4","iso5","iso6","iso7","iso8","iso9","mp41","mp42","avc1","M4V"}.Contains(brand)?"mp4":"unknown";
+        var audioStreams=streams.Cast<object>().OfType<Map>().Where(s=>Field(s,"codec_type")=="audio").ToArray();
+        var problems=new List<string>();
+        if(audio!=null&&(audioStreams.Length==0||audioStreams.Any(s=>Field(s,"codec_name")!=audio)))problems.Add("Not every audio stream matches "+audio+" (or no audio stream)");
+        if(container!=null&&container!=actual)problems.Add("Container major brand does not confirm "+container);
+        return new Map{{"input",file},{"verified",problems.Count==0},{"partial",problems.Count>0},{"verification","stream-metadata-only"},{"container",actual},{"majorBrand",brand},{"format",Field(fmt,"format_name")},{"streams",streams},{"issues",problems}};
+    }
     // 给执行结果加 completion。返回 false 表示有产物没通过核验，调用方以退出码 3 报告。
     static bool AddCompletion(Map map){
         if(map==null||map.ContainsKey("completion")||true.Equals(Json.Get(map,"preview")))return true;
