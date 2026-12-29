@@ -1,0 +1,8 @@
+{
+  "name": "离线验收 Photoshop 与 Audition",
+  "steps": [
+    {"id":"audio","run":["au","documents"]},
+    {"id":"photoshop","run":["ps","status"]},
+    {"id":"uxp","run":["ps","status","--backend","uxp"]}
+  ]
+}

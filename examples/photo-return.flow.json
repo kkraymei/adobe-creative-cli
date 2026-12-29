@@ -1,0 +1,9 @@
+{
+  "name": "照片工作流 3/3：执行已批准的导入计划，把 Photoshop 成品导回 Lightroom",
+  "vars": {
+    "plans": "D:\\Work\\plans\\shoot-01"
+  },
+  "steps": [
+    { "id": "import", "run": ["lr", "apply", "${vars.plans}/import.json"] }
+  ]
+}

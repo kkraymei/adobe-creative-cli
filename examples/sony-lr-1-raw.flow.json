@@ -1,0 +1,14 @@
+{
+  "name": "Sony → Lightroom 1/4：生成 IEDT 显影计划（待批准）",
+  "vars": {
+    "raw": "D:\\Photos\\RAW",
+    "developed": "D:\\Photos\\Sony",
+    "plans": "D:\\Work\\plans\\shoot-01",
+    "format": "tif",
+    "look": "FL",
+    "ev": "0.25"
+  },
+  "steps": [
+    { "id": "sony", "run": ["iedt", "batch", "${vars.raw}", "${vars.developed}", "--format", "${vars.format}", "--set", "look=${vars.look}", "--set", "exposure=${vars.ev}", "--silent", "--reuse", "--plan", "${vars.plans}/1-sony.json"] }
+  ]
+}

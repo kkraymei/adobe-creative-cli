@@ -1,0 +1,5 @@
+{"steps":[
+ {"action":"get_catalog_info"},
+ {"action":"get_selected_photos","params":{"limit":10,"offset":0}},
+ {"action":"list_develop_presets","params":{"limit":10,"offset":0}}
+]}

@@ -1,0 +1,3 @@
+allowBuilds:
+  '@adobe-fixed-uxp/uxp-devtools-helper': false
+updateNotifier: false

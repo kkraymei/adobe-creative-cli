@@ -1,0 +1,20 @@
+{
+  "name": "粗剪与音频：按剪辑清单建序列 → 统一音量 → 加音频效果 → Media Encoder 出样片",
+  "vars": {
+    "cuts": "D:\\Work\\video\\cuts.json",
+    "sequence": "粗剪-第一集",
+    "gain": "-3",
+    "effect": "DeNoise",
+    "final": "D:\\Work\\video\\粗剪样片.mp4",
+    "preset": "D:\\Work\\presets\\H264-1080p.epr"
+  },
+  "steps": [
+    { "id": "assemble", "run": ["pr", "assemble", "${vars.sequence}", "--cuts", "${vars.cuts}"] },
+    { "id": "activate", "run": ["pr", "activate", "${assemble.sequenceId}"] },
+    { "id": "volume", "run": ["pr", "volume", "A1", "all", "${vars.gain}"] },
+    { "id": "effect", "run": ["pr", "audio-effect", "A1", "all", "${vars.effect}"] },
+    { "id": "save", "run": ["pr", "save"] },
+    { "id": "encode", "run": ["pr", "encode", "${vars.final}", "${vars.preset}"] },
+    { "id": "wait", "run": ["me", "wait", "${encode.pending}", "--timeout", "3600"] }
+  ]
+}

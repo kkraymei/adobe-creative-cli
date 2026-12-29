@@ -1,0 +1,17 @@
+{
+  "name": "照片调色后导入 Premiere 并建序列",
+  "vars": {
+    "in": "D:\\Work\\lr-export",
+    "web": "D:\\Work\\web",
+    "width": "1920",
+    "sequence": "样片"
+  },
+  "steps": [
+    { "id": "ps", "run": ["ps", "status"] },
+    { "id": "pr", "run": ["pr", "status"] },
+    { "id": "web", "run": ["ps", "batch", "${vars.in}", "${vars.web}", "--width", "${vars.width}"] },
+    { "id": "import", "run": ["pr", "import", "--files", "${web.outputs}"] },
+    { "id": "seq", "run": ["pr", "create", "${vars.sequence}", "${web.outputs}"] },
+    { "id": "save", "run": ["pr", "save"] }
+  ]
+}

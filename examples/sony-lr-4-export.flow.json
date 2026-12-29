@@ -1,0 +1,12 @@
+{
+  "name": "Sony → Lightroom 4/4：执行已批准的调色计划并导出成品",
+  "vars": {
+    "plans": "D:\\Work\\plans\\shoot-01",
+    "final": "D:\\Photos\\Final",
+    "format": "jpeg"
+  },
+  "steps": [
+    { "id": "develop", "run": ["lr", "apply", "${vars.plans}/3-develop.json"] },
+    { "id": "export", "run": ["lr", "export", "--ids", "${develop.ids}", "--output", "${vars.final}", "--by-id", "--format", "${vars.format}"] }
+  ]
+}

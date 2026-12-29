@@ -1,0 +1,20 @@
+{
+  "name": "视频成片（Dynamic Link）：AE 片头 → 以 Dynamic Link 接到 Premiere 序列末尾 → Media Encoder 编码并核验",
+  "vars": {
+    "compId": "1",
+    "comp": "片头",
+    "title": "第一集",
+    "titled": "D:\\Work\\video\\片头-第一集.aep",
+    "final": "D:\\Work\\video\\成片.mp4",
+    "preset": "D:\\Work\\presets\\H264-1080p.epr"
+  },
+  "steps": [
+    { "id": "title", "run": ["ae", "text", "${vars.compId}", "${vars.title}"] },
+    { "id": "saveAe", "run": ["ae", "save-as", "${vars.titled}"] },
+    { "id": "link", "run": ["pr", "import-ae", "${saveAe.saved}", "${vars.comp}"] },
+    { "id": "append", "run": ["pr", "append", "${saveAe.saved}"] },
+    { "id": "savePr", "run": ["pr", "save"] },
+    { "id": "encode", "run": ["pr", "encode", "${vars.final}", "${vars.preset}"] },
+    { "id": "wait", "run": ["me", "wait", "${encode.pending}", "--timeout", "3600"] }
+  ]
+}

@@ -1,0 +1,55 @@
+# Compiled programs and generated extension scripts
+/adobe.exe
+*.exe.new
+*.exe.*.old
+/adobe
+/adobe.new
+/adobe.*.old
+/Premiere/ps.jsx
+*.pdb
+
+# Local dependencies and machine-specific loader path
+/Uxp/Loader/node_modules/
+/Uxp/Loader/node.path
+
+# Release snapshots and ad-hoc backups
+/releases/
+/.iedt-backup/
+
+# Interrupted local media-render staging (outputs belong outside the repository)
+.prlocal-stage-*/
+/.pr-local-test-*/
+
+# Runtime logs and test workspaces
+/.lr-lab*/
+/.studio-*.png
+/.creative-update/
+/creative_update.json
+# Local test media and private handoffs are never release inputs
+/HANDOFF*.md
+/Lightroom/HANDOFF.md
+/DEVELOPMENT.md
+*.log
+/.cc-test-*/
+/.cep-lock-test-*/
+/.dev-check-*/
+/.uxp-transport-tests/
+
+# Files moved out for review before deletion
+/待清理/
+
+# Local credentials and agent state
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.key
+id_rsa
+id_ed25519
+.codex-gh-auth/
+.claude/settings.local.json
+*.lrplugin/
+*.lrcat
+*.lrcat-data/
+*.lrdata/
