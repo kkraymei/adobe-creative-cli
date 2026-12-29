@@ -1,8 +1,39 @@
 # Adobe Creative CLI
 
-用一个命令行入口编排 Lightroom Classic、Photoshop、Premiere Pro 和 After Effects。可以先预览操作，再用 JSON 计划串联步骤并跟踪导出。
+**把一组照片从 Lightroom Classic 送到 Photoshop，或把 After Effects 片头接入 Premiere Pro 时间线。** 用 JSON 保存步骤，执行前检查依赖，导出后核对文件。
 
-Use one CLI for Lightroom Classic, Photoshop, Premiere Pro and After Effects. Preview changes, connect steps in a JSON workflow and track exports.
+Plan photo and video jobs across Adobe apps from one command line. Check dependencies, pass outputs between steps and track the files delivered by each job.
+
+[Windows x64 下载 / Release](https://github.com/kkraymei/adobe-creative-cli/releases/latest) · [Windows 命令手册](WINDOWS.md) · [macOS 源码](Mac/README.md) · [JSON 示例](examples/) · [导出检查](EXPORTS.md)
+
+**关联项目 / Related CLIs** · [DJI Studio CLI](https://github.com/kkraymei/dji-studio-cli) · [Sony Imaging Edge CLI](https://github.com/kkraymei/sony-imaging-edge-cli) · [Affinity Creative CLI](https://github.com/kkraymei/affinity-creative-cli)
+
+![两条工作流示例，照片从 Lightroom 到 Photoshop，视频从 After Effects 到 Premiere 和 Media Encoder。Example photo and video workflows.](docs/overview.svg)
+
+## 按任务选择命令 / Choose a workflow
+
+| 任务 / Task | 可以做什么 / Capabilities | 从这里开始 / Start here |
+| --- | --- | --- |
+| 选片与调色 / Photo review | Lightroom 预览分析、近似照片分组、白平衡和色调调整，Camera Raw 读写 XMP | [Lightroom](Lightroom/README.md) · [选片计划](examples/photo-select.flow.json) |
+| 精修 / Retouching | Photoshop 图层、曲线、蒙版、智能对象替换与批量导出 | [照片交付示例](examples/photo-finish.flow.json) |
+| 剪辑与合成 / Video | Premiere Pro 导入 FCP XML 或 AE 合成，After Effects 建合成、渲染单帧或排队 | [视频计划](examples/video-finish.flow.json) · [Dynamic Link](examples/video-finish-dl.flow.json) |
+| 粗剪与混音 / Rough cuts and audio | 用 FFmpeg 生成粗剪预览、混音和封装 MP4，核对响度与视频完整性 | [JSON 规格](PREMIERE-WORKFLOW.md) |
+| 交付 / Delivery | Media Encoder 预设与队列、Audition 音频导出、Bridge 素材检查 | [导出与验收](EXPORTS.md) |
+| 平面与文档 / Design and PDF | Illustrator 画板、InDesign 预检、Acrobat PDF 提取与合并 | [Windows 手册](WINDOWS.md) |
+
+## 第一次运行 / First run
+
+解压 Windows 包，在 `adobe.exe` 所在目录用 PowerShell 检查环境。第三条命令需要[源码示例](examples/photos-to-premiere.flow.json)，从源码根目录运行。它只检查步骤依赖，不执行计划。
+
+Run these checks in PowerShell from the CLI folder. The last command uses the source checkout’s sample workflow and checks dependencies without executing its steps.
+
+```powershell
+.\adobe.exe doctor
+.\adobe.exe pr capabilities
+.\adobe.exe flow examples\photos-to-premiere.flow.json --check
+```
+
+下文使用 `adobe` 简写。未加入 PATH 时请继续使用 `.\adobe.exe`。Flow 运行中断后可查看已完成步骤，解决依赖问题再用 `--resume` 配合 `--apply` 续跑。
 
 ## v1.0.0 / 安装与版本 / Installation and version
 
@@ -26,6 +57,7 @@ Use one CLI for Lightroom Classic, Photoshop, Premiere Pro and After Effects. Pr
 | --- | --- | --- |
 | Sony ARW | [Sony Imaging Edge CLI](https://github.com/kkraymei/sony-imaging-edge-cli) | TIFF → Lightroom Classic / Photoshop |
 | DJI OSV、普通视频 / standard video | [DJI Studio CLI](https://github.com/kkraymei/dji-studio-cli) | FCP 7 XML + media → Premiere Pro |
+| Affinity 图层与色板 / Layers and palettes | [Affinity Creative CLI](https://github.com/kkraymei/affinity-creative-cli) | 检查图层或生成 SVG 色板 / Inspect layers or generate an SVG palette |
 
 只处理已有文件时，可以直接从 Adobe CLI 开始。部分命令需要相应的 Adobe 桌面应用运行。安装后先检查本机环境，按需查看 Lightroom 目录或 Premiere 工程。
 
@@ -47,11 +79,21 @@ adobe pr status
 1. With IEDT and Sony Edit installed, check the connection with `adobe iedt status`. Develop the ARW files into a dedicated TIFF folder. Adobe Flow can read the resulting paths from the IEDT step’s `outputs`.
 2. Check the file count and target catalog. Lightroom scans subfolders too, so keep unrelated photos out of the import folder. Review and apply the import plan before selecting, grading or retouching photos in Photoshop.
 
-以下命令只生成计划文件。请换成实际路径。  
+以下命令只生成计划文件。请换成实际路径。
 This writes a plan file only. Substitute your own paths.
 
 ```powershell
 adobe lr import --path "D:\Harbour\TIFF" --plan "D:\Harbour\import.json"
+```
+
+## 设计 / Affinity → Adobe Flow
+
+Windows 用户可将 `affinity-creative-cli` 和 `adobe-creative-cli` 放在同一父目录，或用 `AFFINITY_EXE` 指定 `affinity.exe` 的完整路径。先检查配置，再用 [Windows 命令手册](WINDOWS.md) 中的示例查看图层。修改文档前需在 Affinity CLI 中预览并批准计划。
+
+On Windows, place the two CLI folders side by side or set `AFFINITY_EXE` to the full path of `affinity.exe`. Check the setup first, then follow the [Windows guide](WINDOWS.md) to inspect layers. Preview and approve edits before applying them.
+
+```powershell
+.\adobe.exe affinity doctor
 ```
 
 ## 视频 / DJI → Premiere Pro → After Effects
